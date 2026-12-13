@@ -10,6 +10,9 @@ This is the canonical index for active documentation in this repository.
   headed hardware receipts as separate claims.
 - A DOM/title change and imported-frame count do not prove final static pixel
   freshness; coalesced capture notifications must account for queued samples.
+- On Windows, verify callback changes through both the ordered event API and
+  the legacy per-kind readers, using separate runs. Never rebuild callback
+  order by draining each kind in turn.
 - Scrying owns system-webview adaptation and frame production. The host owns
   windowing, embedding, navigation policy, storage policy, and fallback choice.
 - Keep the feature-selected wgpu row identical to the host row and re-export

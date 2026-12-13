@@ -103,7 +103,7 @@ impl WebView2CompositionProducer {
                         .map_err(platform("SetTouchContact"))?;
                     info.SetTouchContactRaw(contact)
                         .map_err(platform("SetTouchContactRaw"))?;
-                }
+                },
                 crate::PointerDevice::Pen => {
                     info.SetPenMask(0x1 | 0x4 | 0x8)
                         .map_err(platform("SetPenMask"))?;
@@ -116,8 +116,8 @@ impl WebView2CompositionProducer {
                         .map_err(platform("SetPenTiltX"))?;
                     info.SetPenTiltY(tilt_y_deg)
                         .map_err(platform("SetPenTiltY"))?;
-                }
-                crate::PointerDevice::Mouse => {}
+                },
+                crate::PointerDevice::Mouse => {},
             }
         }
 
@@ -272,7 +272,7 @@ impl WebView2CompositionProducer {
                         std::time::Duration::from_secs(2),
                     )?;
                 }
-            }
+            },
             KeyEventKind::Up => {
                 let key_up = cdp_dispatch_key_event_params("keyUp", &event, None);
                 self.call_devtools_protocol_method_blocking(
@@ -280,7 +280,7 @@ impl WebView2CompositionProducer {
                     &key_up,
                     std::time::Duration::from_secs(2),
                 )?;
-            }
+            },
             KeyEventKind::ModifiersChanged => {
                 let event_type = if modifier_is_down(event.virtual_key_code, event.modifiers) {
                     "rawKeyDown"
@@ -293,7 +293,7 @@ impl WebView2CompositionProducer {
                     &params,
                     std::time::Duration::from_secs(2),
                 )?;
-            }
+            },
         }
         Ok(())
     }
@@ -382,17 +382,17 @@ fn mouse_event_kind(kind: MouseEventKind) -> COREWEBVIEW2_MOUSE_EVENT_KIND {
         MouseEventKind::LeftButtonUp => COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
         MouseEventKind::LeftButtonDoubleClick => {
             COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOUBLE_CLICK
-        }
+        },
         MouseEventKind::MiddleButtonDown => COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOWN,
         MouseEventKind::MiddleButtonUp => COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_UP,
         MouseEventKind::MiddleButtonDoubleClick => {
             COREWEBVIEW2_MOUSE_EVENT_KIND_MIDDLE_BUTTON_DOUBLE_CLICK
-        }
+        },
         MouseEventKind::RightButtonDown => COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN,
         MouseEventKind::RightButtonUp => COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP,
         MouseEventKind::RightButtonDoubleClick => {
             COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOUBLE_CLICK
-        }
+        },
         MouseEventKind::XButtonDown => COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOWN,
         MouseEventKind::XButtonUp => COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_UP,
         MouseEventKind::XButtonDoubleClick => COREWEBVIEW2_MOUSE_EVENT_KIND_X_BUTTON_DOUBLE_CLICK,
@@ -459,14 +459,14 @@ fn pointer_flags_for(kind: crate::PointerEventKind) -> u32 {
     match kind {
         crate::PointerEventKind::Down => {
             POINTER_FLAG_DOWN | POINTER_FLAG_INCONTACT | POINTER_FLAG_INRANGE | POINTER_FLAG_PRIMARY
-        }
+        },
         crate::PointerEventKind::Up => POINTER_FLAG_UP | POINTER_FLAG_PRIMARY,
         crate::PointerEventKind::Update => {
             POINTER_FLAG_UPDATE
                 | POINTER_FLAG_INCONTACT
                 | POINTER_FLAG_INRANGE
                 | POINTER_FLAG_PRIMARY
-        }
+        },
         crate::PointerEventKind::Enter => POINTER_FLAG_INRANGE | POINTER_FLAG_PRIMARY,
         crate::PointerEventKind::Leave => POINTER_FLAG_PRIMARY,
         crate::PointerEventKind::Activate => POINTER_FLAG_PRIMARY,
@@ -519,7 +519,7 @@ fn cdp_key_identity(event: &KeyboardInput) -> (String, String) {
         0x30..=0x39 => {
             let ch = char::from_u32(event.virtual_key_code).unwrap_or('0');
             (ch.to_string(), format!("Digit{ch}"))
-        }
+        },
         0x41..=0x5A => {
             let upper = char::from_u32(event.virtual_key_code).unwrap_or('A');
             let key = event
@@ -529,7 +529,7 @@ fn cdp_key_identity(event: &KeyboardInput) -> (String, String) {
                 .map(|ch| ch.to_string())
                 .unwrap_or_else(|| upper.to_ascii_lowercase().to_string());
             (key, format!("Key{upper}"))
-        }
+        },
         0x10 | 0xA0 | 0xA1 => ("Shift".into(), "ShiftLeft".into()),
         0x11 | 0xA2 | 0xA3 => ("Control".into(), "ControlLeft".into()),
         0x12 | 0xA4 | 0xA5 => ("Alt".into(), "AltLeft".into()),
@@ -656,7 +656,7 @@ pub(super) fn register_cursor_changed_handler(
 
 pub(super) fn register_accelerator_key_pressed_handler(
     controller: &ICoreWebView2Controller,
-    nav_queue: Arc<Mutex<VecDeque<NavigationEvent>>>,
+    callbacks: Callbacks,
 ) -> Result<i64, WebSurfaceError> {
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else {
@@ -703,9 +703,7 @@ pub(super) fn register_accelerator_key_pressed_handler(
             },
             browser_accelerator_key_enabled,
         };
-        if let Ok(mut q) = nav_queue.lock() {
-            q.push_back(NavigationEvent::AcceleratorKeyPressed { event });
-        }
+        callbacks.navigation(NavigationEvent::AcceleratorKeyPressed { event });
         Ok(())
     }));
     let mut token = 0i64;
@@ -723,10 +721,10 @@ fn key_event_kind(kind: COREWEBVIEW2_KEY_EVENT_KIND) -> KeyEventKind {
     match kind {
         COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP => {
             KeyEventKind::Up
-        }
+        },
         COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN => {
             KeyEventKind::Down
-        }
+        },
         _ => KeyEventKind::Down,
     }
 }

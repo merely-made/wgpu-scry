@@ -491,11 +491,7 @@ impl WebView2CompositionProducer {
         )?;
         let capture_device = capture_factory.create_winrt_direct3d_device()?;
 
-        let nav_event_queue: Arc<Mutex<VecDeque<NavigationEvent>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let web_message_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let web_surface_event_queue: Arc<Mutex<VecDeque<WebSurfaceEvent>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
+        let callbacks = Callbacks::default();
         let cursor_queue: Arc<Mutex<VecDeque<CursorShape>>> = Arc::new(Mutex::new(VecDeque::new()));
         let pending_cookies = Arc::new(Mutex::new(None));
         let pending_find = Arc::new(Mutex::new(None));
@@ -507,7 +503,7 @@ impl WebView2CompositionProducer {
         let download_registry = Arc::new(Mutex::new(WebView2DownloadRegistry::default()));
         let download_id_allocator = Arc::new(DownloadIdAllocator::new());
         let resource_handlers = Arc::new(Mutex::new(HashMap::new()));
-        let default_context_menus_enabled = Arc::new(Mutex::new(false));
+        let default_context_menus_enabled = Arc::new(AtomicBool::new(false));
 
         cookies::install_cookie_change_bridge(&webview)?;
         browser::install_context_menu_bridge(&webview)?;
@@ -525,23 +521,21 @@ impl WebView2CompositionProducer {
             web_message_token,
         ) = navigation::register_persistent_handlers(
             &webview,
-            nav_event_queue.clone(),
-            web_message_queue.clone(),
-            web_surface_event_queue.clone(),
+            callbacks.clone(),
             cookie_change_handler.clone(),
         )?;
         let context_menu_requested_token = browser::register_context_menu_requested_handler(
             &webview,
-            nav_event_queue.clone(),
+            callbacks.clone(),
             default_context_menus_enabled.clone(),
         )?;
         let accelerator_key_pressed_token =
-            input::register_accelerator_key_pressed_handler(&controller, nav_event_queue.clone())?;
+            input::register_accelerator_key_pressed_handler(&controller, callbacks.clone())?;
         let cursor_changed_token =
             input::register_cursor_changed_handler(&composition_controller, cursor_queue.clone())?;
         let download_starting_token = downloads::register_download_starting_handler(
             &webview,
-            nav_event_queue.clone(),
+            callbacks.clone(),
             config.download_dir.clone(),
             download_handler.clone(),
             download_registry.clone(),
@@ -549,7 +543,7 @@ impl WebView2CompositionProducer {
         )?;
         let basic_auth_token = auth_permissions::register_basic_auth_handler(
             &webview,
-            nav_event_queue.clone(),
+            callbacks.clone(),
             auth_handler.clone(),
             download_registry.clone(),
         )?;
@@ -584,9 +578,7 @@ impl WebView2CompositionProducer {
             capture_samples_consumed: AtomicU64::new(0),
             capture_stale_frames_dropped: AtomicU64::new(0),
             pending_snapshot: None,
-            nav_event_queue,
-            web_message_queue,
-            web_surface_event_queue,
+            callbacks,
             cursor_queue,
             pending_cookies,
             pending_find,
@@ -678,13 +670,13 @@ impl WebView2CompositionProducer {
                             )));
                         }
                         return Err(platform("controller.SetParentWindow")(error));
-                    }
+                    },
                     Ok(()) if observed_parent == parent_hwnd => {
                         // The controller committed despite the failing HRESULT.
                         // Complete the paired composition move and report the
                         // observed host as the successful terminal state.
                         composition_root.commit_reparent(prepared);
-                    }
+                    },
                     Ok(()) => {
                         // Preserve the candidate target because it currently
                         // owns the root visual. The controller's terminal host
@@ -696,7 +688,7 @@ impl WebView2CompositionProducer {
                             "controller.SetParentWindow returned {error}, then reported unexpected parent {:p} (source {:p}, destination {:p}); composition root remains on destination",
                             observed_parent.0, old_parent_hwnd.0, parent_hwnd.0,
                         )));
-                    }
+                    },
                     Err(observe_error) => {
                         // As above, keep the root's known destination target
                         // alive rather than dropping it into an unobservable
@@ -706,9 +698,9 @@ impl WebView2CompositionProducer {
                         return Err(WebSurfaceError::HostMigrationIndeterminate(format!(
                             "controller.SetParentWindow returned {error}, and ParentWindow could not determine the terminal host: {observe_error}; composition root remains on destination",
                         )));
-                    }
+                    },
                 }
-            }
+            },
         }
         // `SetParentWindow` is the migration commit point. Reporting an
         // error after it succeeds would make callers retain source custody

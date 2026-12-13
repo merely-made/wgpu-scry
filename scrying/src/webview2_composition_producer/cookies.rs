@@ -16,7 +16,7 @@ impl WebView2CompositionProducer {
         url: &str,
     ) -> Result<(), WebSurfaceError> {
         let manager = self.cookie_manager()?;
-        let event_queue = self.web_surface_event_queue.clone();
+        let event_queue = self.callbacks.clone();
         let settled = Arc::new(AtomicBool::new(false));
         let handler = GetCookiesCompletedHandler::create(Box::new({
             let settled = settled.clone();
@@ -34,13 +34,10 @@ impl WebView2CompositionProducer {
                         .map_err(|error| error.to_string()),
                     Err(error) => Err(error.message().to_string()),
                 };
-                event_queue
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push_back(WebSurfaceEvent::CookiesCompleted {
-                        id,
-                        result: payload,
-                    });
+                event_queue.push(WebSurfaceEvent::CookiesCompleted {
+                    id,
+                    result: payload,
+                });
                 Ok(())
             }
         }));
@@ -66,10 +63,10 @@ impl WebView2CompositionProducer {
                         if let Ok(mut pending) = slot.lock() {
                             *pending = Some(cookies);
                         }
-                    }
+                    },
                     Err(error) => {
                         eprintln!("scrying: WebView2 cookie conversion failed: {error}");
-                    }
+                    },
                 }
             }
             Ok(())

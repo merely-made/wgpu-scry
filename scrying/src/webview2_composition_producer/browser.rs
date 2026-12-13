@@ -182,6 +182,9 @@ pub(super) fn install_context_menu_bridge(webview: &ICoreWebView2) -> Result<(),
                 return null;
             }};
             window.addEventListener("contextmenu", event => {{
+                // Trusted pointer/keyboard gestures have a native menu
+                // callback. Only bridge synthetic DOM requests.
+                if (event.isTrusted) return;
                 const target = event.target;
                 const link = closest(target, "a[href]");
                 const image = closest(target, "img[src]");
@@ -460,8 +463,8 @@ pub(super) fn install_text_input_bridge(webview: &ICoreWebView2) -> Result<(), W
 
 pub(super) fn register_context_menu_requested_handler(
     webview: &ICoreWebView2,
-    nav_queue: Arc<Mutex<VecDeque<NavigationEvent>>>,
-    default_context_menus_enabled: Arc<Mutex<bool>>,
+    callbacks: Callbacks,
+    default_context_menus_enabled: Arc<AtomicBool>,
 ) -> Result<i64, WebSurfaceError> {
     let webview11 = webview
         .cast::<ICoreWebView2_11>()
@@ -502,22 +505,17 @@ pub(super) fn register_context_menu_requested_handler(
                     }
                 }
             }
-            let allow_default_menu = default_context_menus_enabled
-                .lock()
-                .map(|enabled| *enabled)
-                .unwrap_or(false);
+            let allow_default_menu = default_context_menus_enabled.load(Ordering::Relaxed);
             // SAFETY: WebView2 passes this COM object live for the duration of the callback;
             // any out-parameter is a live local.
             unsafe { args.SetHandled(!allow_default_menu)? };
-            if let Ok(mut q) = nav_queue.lock() {
-                q.push_back(NavigationEvent::ContextMenuRequested {
-                    page_url,
-                    x: point.x as f64,
-                    y: point.y as f64,
-                    link_url,
-                    image_url,
-                });
-            }
+            callbacks.navigation(NavigationEvent::ContextMenuRequested {
+                page_url,
+                x: point.x as f64,
+                y: point.y as f64,
+                link_url,
+                image_url,
+            });
         }
         Ok(())
     }));

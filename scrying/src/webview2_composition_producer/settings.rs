@@ -73,13 +73,11 @@ impl WebView2CompositionProducer {
                 .map_err(platform("Settings.SetAreDevToolsEnabled"))?;
         }
         if let Some(enabled) = settings.default_context_menus_enabled {
-            if let Ok(mut slot) = self.default_context_menus_enabled.lock() {
-                *slot = enabled;
-            }
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
-            unsafe { webview_settings.SetAreDefaultContextMenusEnabled(enabled) }
-                .map_err(platform("Settings.SetAreDefaultContextMenusEnabled"))?;
+            // SetAreDefaultContextMenusEnabled(false) also silences the
+            // native request callback on the next navigation. Leave requests
+            // enabled and suppress only the UI via the handler's SetHandled.
+            self.default_context_menus_enabled
+                .store(enabled, Ordering::Relaxed);
         }
         if let Some(enabled) = settings.builtin_accelerator_keys_enabled {
             let settings3: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3 =

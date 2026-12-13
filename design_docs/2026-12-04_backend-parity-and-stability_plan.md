@@ -1,6 +1,6 @@
 # Backend parity and stability plan
 
-**Status (2026-12-04): in progress.**
+**Status (2026-12-12): in progress.** Windows callback ordering verified.
 
 ## Goal
 
@@ -11,7 +11,24 @@ and overlay behavior first in public guidance, record actual Intel capture
 behavior, state WPE limits before its setup steps, and run a ten-minute resource
 stability gate for every backend.
 
+## Decisions
+
+- **D1. Windows event delivery (Mark, 2026-12-12).** “Fix the shared queue in wgpu-scry and test that both readers see each event once, in order.” This refines the ordered event contract. Turnstone's configured download directory and transfer projection are host policy; see `turnstone/design_docs/2026-11-02_user_agent_taxonomy_plan.md`, D12 and D15.
+  Links: area browser events · summary one Windows callback FIFO for ordered and compatibility readers
+
 ## Phases and done-conditions
+
+### Windows callback ordering
+
+- Replay the same callback sequence through each polling API separately.
+  Ordered events retain cross-kind order; compatibility readers retain
+  per-kind order. Draining leaves no duplicate event or idle mirror backlog.
+- On WebView2, right-click an ordinary link with initial settings and after
+  navigating with default menus suppressed. Each click produces one target.
+  A virtual-host attachment reports its actual destination, final progress
+  and completion in order, writes the expected bytes and leaves its source
+  page able to reply. Preserve cancellation and interruption as distinct results.
+
 
 ### Dependency and newcomer path
 
@@ -45,7 +62,19 @@ stability gate for every backend.
 - A dated plan receipt records exact commands, hardware, duration, counts, and
   outcome. Local captures remain under `Code/testing/wgpu-scry/`.
 
-## Findings (2026-12-04)
+## Findings
+
+- 2026-12-12: In `scrying/src/webview2_composition_producer/`, downloads,
+  authentication, native context menus and accelerator keys wrote only to
+  the navigation mirror. Removing the first matching event from a different
+  queue could discard a later callback. `callbacks.rs` now stores events once.
+- 2026-12-12: A trusted right-click reached both `browser.rs`'s document
+  bridge and WebView2. The bridge now covers synthetic events. Switching
+  off native requests also lost trusted menu events after a new navigation.
+  `settings.rs` instead controls suppression through the callback's
+  `SetHandled` decision.
+
+### 2026-12-04
 
 - The checkout was clean on `main`; it has no repo-level agent instructions.
 - `scrying/Cargo.toml` has `grafting` from the `wgpu-graft` Git branch while
@@ -98,3 +127,6 @@ stability gate for every backend.
   read from its native capability response.
 - 2026-12-05: Windows headed probes confirmed the Partial touch result and
   passed trusted SendMouseInput move/wheel DOM effects plus keyboard input.
+- 2026-12-12: Windows callbacks now share the ordered stream with filtered
+  legacy readers. Added a native ordered menu, transfer and source-page
+  probe alongside the legacy probes.

@@ -685,6 +685,9 @@ pub(crate) fn run_platform_composition_visual_probe(
         .with_offset(initial_offset_x, initial_offset_y)
         .with_diagnostic_backdrop((27, 86, 96));
     config = config.with_dx12_fence_synchronizer(Arc::clone(fence_synchronizer));
+    if cli.ordered_events_test {
+        config = config.with_download_dir(user_data_dir.join("downloads"));
+    }
     if cli.incognito_test {
         config = config.non_persistent();
     }
@@ -708,6 +711,10 @@ pub(crate) fn run_platform_composition_visual_probe(
     }
 
     let mut producer = producer;
+    if cli.ordered_events_test {
+        super::smokes::ordered::validate(&mut producer, &user_data_dir.join("downloads"))?;
+        return Ok(None);
+    }
     if cli.scripted {
         validate_platform_scripted(&mut producer)?;
     }

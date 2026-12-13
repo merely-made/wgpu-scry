@@ -113,6 +113,7 @@ struct Cli {
     process_test: bool,
     routing_test: bool,
     download_test: bool,
+    ordered_events_test: bool,
     auth_test: bool,
     permission_test: bool,
     visibility_test: bool,
@@ -155,6 +156,7 @@ impl Cli {
                 "--process-test" => cli.process_test = true,
                 "--routing-test" => cli.routing_test = true,
                 "--download-test" => cli.download_test = true,
+                "--ordered-events-test" => cli.ordered_events_test = true,
                 "--auth-test" => cli.auth_test = true,
                 "--permission-test" => cli.permission_test = true,
                 "--visibility-test" => cli.visibility_test = true,
@@ -197,6 +199,7 @@ impl Cli {
             || self.process_test
             || self.routing_test
             || self.download_test
+            || self.ordered_events_test
             || self.auth_test
             || self.permission_test
             || self.visibility_test

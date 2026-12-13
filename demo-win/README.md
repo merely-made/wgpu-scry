@@ -45,6 +45,7 @@ cargo run -p demo-win -- --popup-test
 cargo run -p demo-win -- --routing-test
 cargo run -p demo-win -- --process-test
 cargo run -p demo-win -- --download-test
+cargo run -p demo-win -- --ordered-events-test
 cargo run -p demo-win -- --auth-test
 cargo run -p demo-win -- --permission-test
 cargo run -p demo-win -- --visibility-test
@@ -97,6 +98,8 @@ cargo run -p demo-win -- --window-to-visual-multi-test
 `--find-test` drives WebView2's native `ICoreWebView2Find` surface and verifies match-count reporting.
 
 `--pdf-test` drives `PrintToPdfStream`, reads the returned COM stream, and verifies PDF bytes.
+
+`--ordered-events-test` uses `poll_web_surface_event` exclusively. It sends native right clicks to a link before and after navigation with default menus suppressed, checks one target per click in CSS pixels, then verifies the configured download path, ordered progress and completion, exact bytes and a reply from the original page. Run this probe separately from the legacy probes.
 
 `--context-test` verifies `NavigationEvent::ContextMenuRequested` through the installed context-menu bridge. The producer also registers WebView2's native `ContextMenuRequested` event for real user input.
 

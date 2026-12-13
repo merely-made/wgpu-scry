@@ -147,7 +147,7 @@ impl WebView2CompositionProducer {
 
 pub(super) fn register_download_starting_handler(
     webview: &ICoreWebView2,
-    nav_queue: Arc<Mutex<VecDeque<NavigationEvent>>>,
+    callbacks: Callbacks,
     download_dir: PathBuf,
     host_handler: Arc<Mutex<Option<WebView2DownloadHandlerFn>>>,
     registry: Arc<Mutex<WebView2DownloadRegistry>>,
@@ -202,13 +202,11 @@ pub(super) fn register_download_starting_handler(
                 args.SetCancel(true)?;
                 args.SetHandled(true)?;
             }
-            if let Ok(mut queue) = nav_queue.lock() {
-                queue.push_back(NavigationEvent::DownloadCancelled {
-                    id,
-                    destination_path,
-                    resume_data: None,
-                });
-            }
+            callbacks.navigation(NavigationEvent::DownloadCancelled {
+                id,
+                destination_path,
+                resume_data: None,
+            });
             return Ok(());
         }
 
@@ -225,7 +223,7 @@ pub(super) fn register_download_starting_handler(
         }
 
         let progress_registry = registry.clone();
-        let progress_queue = nav_queue.clone();
+        let progress_queue = callbacks.clone();
         let progress_handler =
             BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
                 let Some(operation) = sender else {
@@ -258,8 +256,8 @@ pub(super) fn register_download_starting_handler(
                         true
                     }
                 };
-                if should_emit && let Ok(mut queue) = progress_queue.lock() {
-                    queue.push_back(NavigationEvent::DownloadProgress {
+                if should_emit {
+                    progress_queue.navigation(NavigationEvent::DownloadProgress {
                         id,
                         bytes_written,
                         total_bytes_expected,
@@ -268,7 +266,7 @@ pub(super) fn register_download_starting_handler(
                 Ok(())
             }));
         let state_registry = registry.clone();
-        let state_queue = nav_queue.clone();
+        let state_queue = callbacks.clone();
         let state_handler = StateChangedEventHandler::create(Box::new(move |sender, _| {
             let Some(operation) = sender else {
                 return Ok(());
@@ -299,13 +297,11 @@ pub(super) fn register_download_starting_handler(
                         .get(&id)
                         .and_then(|entry| entry.total_bytes_expected)
                 });
-                if let Ok(mut queue) = state_queue.lock() {
-                    queue.push_back(NavigationEvent::DownloadProgress {
-                        id,
-                        bytes_written,
-                        total_bytes_expected,
-                    });
-                }
+                state_queue.navigation(NavigationEvent::DownloadProgress {
+                    id,
+                    bytes_written,
+                    total_bytes_expected,
+                });
                 return Ok(());
             }
             let entry = state_registry
@@ -313,39 +309,36 @@ pub(super) fn register_download_starting_handler(
                 .ok()
                 .and_then(|mut registry| registry.by_id.remove(&id));
             let Some(entry) = entry else { return Ok(()) };
-            if let Ok(mut queue) = state_queue.lock() {
-                queue.push_back(NavigationEvent::DownloadProgress {
+            let progress = NavigationEvent::DownloadProgress {
+                id,
+                bytes_written,
+                total_bytes_expected: entry.total_bytes_expected,
+            };
+            let result = if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                NavigationEvent::DownloadFinished {
                     id,
-                    bytes_written,
-                    total_bytes_expected: entry.total_bytes_expected,
-                });
-                if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-                    queue.push_back(NavigationEvent::DownloadFinished {
-                        id,
-                        destination_path: entry.destination_path,
-                        error: None,
-                    });
-                } else {
-                    if entry.cancelled_by_host
-                        || reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED
-                    {
-                        queue.push_back(NavigationEvent::DownloadCancelled {
-                            id,
-                            destination_path: entry.destination_path,
-                            resume_data: None,
-                        });
-                    } else {
-                        queue.push_back(NavigationEvent::DownloadFinished {
-                            id,
-                            destination_path: entry.destination_path,
-                            error: Some(format!(
-                                "WebView2 download interrupted: {}",
-                                download_interrupt_reason_label(reason)
-                            )),
-                        });
-                    }
+                    destination_path: entry.destination_path,
+                    error: None,
                 }
-            }
+            } else if entry.cancelled_by_host
+                || reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED
+            {
+                NavigationEvent::DownloadCancelled {
+                    id,
+                    destination_path: entry.destination_path,
+                    resume_data: None,
+                }
+            } else {
+                NavigationEvent::DownloadFinished {
+                    id,
+                    destination_path: entry.destination_path,
+                    error: Some(format!(
+                        "WebView2 download interrupted: {}",
+                        download_interrupt_reason_label(reason)
+                    )),
+                }
+            };
+            state_queue.navigation_pair(progress, result);
             Ok(())
         }));
 
@@ -373,15 +366,13 @@ pub(super) fn register_download_starting_handler(
                 },
             );
         }
-        if let Ok(mut queue) = nav_queue.lock() {
-            queue.push_back(NavigationEvent::DownloadStarted {
-                id,
-                url,
-                suggested_filename,
-                destination_path,
-                total_bytes_expected,
-            });
-        }
+        callbacks.navigation(NavigationEvent::DownloadStarted {
+            id,
+            url,
+            suggested_filename,
+            destination_path,
+            total_bytes_expected,
+        });
         Ok(())
     }));
     let mut token = 0i64;

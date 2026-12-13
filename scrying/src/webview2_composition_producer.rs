@@ -25,6 +25,7 @@
 
 mod auth_permissions;
 mod browser;
+mod callbacks;
 mod capture;
 mod cookies;
 mod downloads;
@@ -123,6 +124,7 @@ use crate::{
     SystemWebviewBackend, WebSurfaceCapabilities, WebSurfaceError, WebSurfaceFrame, WebSurfaceMode,
 };
 
+use callbacks::Callbacks;
 use downloads::{DownloadIdAllocator, WebView2DownloadRegistry};
 
 const FIRST_FRAME_NUDGE_LABEL: &str = "WebView2CompositionProducer.first-frame";
@@ -334,12 +336,8 @@ pub struct WebView2CompositionProducer {
     capture_stale_frames_dropped: AtomicU64,
     pending_snapshot: Option<(IStream, mpsc::Receiver<windows::core::Result<()>>)>,
 
-    // Persistent event queues drained by `poll_navigation_event` and
-    // `poll_web_message`. Handler closures own clones of these `Arc`s and
-    // push from the COM thread; consumer code drains from any thread.
-    nav_event_queue: Arc<Mutex<VecDeque<NavigationEvent>>>,
-    web_message_queue: Arc<Mutex<VecDeque<String>>>,
-    web_surface_event_queue: Arc<Mutex<VecDeque<WebSurfaceEvent>>>,
+    // Every callback and both public polling styles share this FIFO.
+    callbacks: Callbacks,
     cursor_queue: Arc<Mutex<VecDeque<CursorShape>>>,
     pending_cookies: Arc<Mutex<Option<Vec<Cookie>>>>,
     pending_find: Arc<Mutex<Option<Result<WebView2FindResult, String>>>>,
@@ -350,7 +348,7 @@ pub struct WebView2CompositionProducer {
     permission_handler: Arc<Mutex<Option<WebView2PermissionHandlerFn>>>,
     download_registry: Arc<Mutex<WebView2DownloadRegistry>>,
     resource_handlers: Arc<Mutex<HashMap<String, UrlSchemeHandlerFn>>>,
-    default_context_menus_enabled: Arc<Mutex<bool>>,
+    default_context_menus_enabled: Arc<AtomicBool>,
     nav_starting_token: i64,
     nav_completed_token: i64,
     source_changed_token: i64,

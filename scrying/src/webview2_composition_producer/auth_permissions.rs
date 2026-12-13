@@ -52,7 +52,7 @@ impl WebView2CompositionProducer {
 
 pub(super) fn register_basic_auth_handler(
     webview: &ICoreWebView2,
-    nav_queue: Arc<Mutex<VecDeque<NavigationEvent>>>,
+    callbacks: Callbacks,
     host_handler: Arc<Mutex<Option<WebView2AuthHandlerFn>>>,
     download_registry: Arc<Mutex<WebView2DownloadRegistry>>,
 ) -> Result<i64, WebSurfaceError> {
@@ -81,14 +81,12 @@ pub(super) fn register_basic_auth_handler(
         let auth_method = "WebView2BasicAuthentication".to_string();
         let host = origin_host_from_url(&url);
         let source = downloads::auth_source_for_webview2_basic_auth(&url, &download_registry);
-        if let Ok(mut queue) = nav_queue.lock() {
-            queue.push_back(NavigationEvent::AuthChallenged {
-                url: url.clone(),
-                host: host.clone(),
-                auth_method: auth_method.clone(),
-                source,
-            });
-        }
+        callbacks.navigation(NavigationEvent::AuthChallenged {
+            url: url.clone(),
+            host: host.clone(),
+            auth_method: auth_method.clone(),
+            source,
+        });
         let disposition = host_handler.lock().ok().and_then(|guard| {
             guard.as_ref().map(|handler| {
                 handler(AuthChallenge {
@@ -105,7 +103,7 @@ pub(super) fn register_basic_auth_handler(
                 // SAFETY: WebView2 passes this COM object live for the duration of the callback;
                 // any out-parameter is a live local.
                 unsafe { args.SetCancel(true)? };
-            }
+            },
             Some(AuthDisposition::UseCredential { username, password }) => {
                 // SAFETY: WebView2 passes this COM object live for the duration of the callback;
                 // any out-parameter is a live local.
@@ -118,8 +116,8 @@ pub(super) fn register_basic_auth_handler(
                     response.SetUserName(*username.as_ref().as_pcwstr())?;
                     response.SetPassword(*password.as_ref().as_pcwstr())?;
                 }
-            }
-            None | Some(AuthDisposition::PerformDefault) => {}
+            },
+            None | Some(AuthDisposition::PerformDefault) => {},
         }
         Ok(())
     }));
