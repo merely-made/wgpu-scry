@@ -185,7 +185,7 @@ to do.
   window/device readiness, and consume the owned native frame with explicit
   producer synchronization on every paint, including reused resource epochs.
   Pelt supplies the Windows construction/import precedent at
-  `graphshell/host/ports/pelt/desktop/{scrying_receipt,dx12_surface}.rs`.
+  `cambium/ports/pelt/desktop/{scrying_receipt,dx12_surface}.rs`.
   Turnstone's own gates are in
   `turnstone/design_docs/2026-11-02_browser_surface_implementation_plan.md`. Profile persistence,
   routing, focus, prompt UI, and download destinations remain Turnstone policy.
