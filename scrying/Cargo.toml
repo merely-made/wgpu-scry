@@ -79,7 +79,7 @@ libc = "0.2"
 # `v2_40` selects the feature gate for the symbols available in
 # libwebkit2gtk-4.1 ≥ 2.40 (Ubuntu 24.04 LTS ships 2.44, so this is
 # the safe baseline). Bump if newer APIs are needed.
-webkit2gtk = { version = ">=3.1.0", features = ["v2_40"], optional = true }
+webkit2gtk = { version = ">=3.1.0, <4.0.0", features = ["v2_40"], optional = true }
 gtk = { version = ">=0.19.0, <0.20.0", optional = true }
 gdk = { version = ">=0.19.0, <0.20.0", optional = true }
 glib = { version = ">=0.22.0, <0.23.0", optional = true }
@@ -87,7 +87,7 @@ gio = { version = ">=0.22.0, <0.23.0", optional = true }
 # Pulls in JavaScriptCore Value introspection (`ValueExt::to_str`) so
 # the JS-messaging path can extract strings out of `JavascriptResult`s
 # delivered by the WebKit UserContentManager. Same major as webkit2gtk 3's.
-javascriptcore = { package = "javascriptcore-rs", version = ">=2.1.0", optional = true }
+javascriptcore = { package = "javascriptcore-rs", version = ">=2.1.0, <3.0.0", optional = true }
 # libsoup 3 cookie type — the WebKit CookieManager API operates on
 # `soup::Cookie` values. Same line as webkit2gtk 3, webkit6 and wpe-webkit.
 soup = { package = "soup3", version = ">=0.9.0, <0.10.0", optional = true }
@@ -113,8 +113,8 @@ gtk4 = { version = "0.11", features = ["v4_14"], optional = true }
 gsk4 = { version = "0.11", optional = true }
 # WPEWebKit 2.x and WPEPlatform bindings for the `wpe_producer/` module
 # (glib 0.22 line). Needs WPEWebKit >= 2.54 dev libs at build time.
-wpe-webkit = { version = ">=2.54.3", optional = true }
-wpe-platform = { version = ">=2.54.3", optional = true }
+wpe-webkit = { version = ">=2.54.3, <3.0.0", optional = true }
+wpe-platform = { version = ">=2.54.3, <3.0.0", optional = true }
 webkit6 = { version = "0.6", features = ["v2_44"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
