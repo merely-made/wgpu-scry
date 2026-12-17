@@ -231,7 +231,7 @@ pub(super) fn register_download_starting_handler(
                 };
                 // SAFETY: the helper's only requirement is a live COM object, which this scope
                 // holds for the call.
-                let bytes_written = unsafe { download_bytes_received(&operation) }.unwrap_or(0);
+                let bytes_received = unsafe { download_bytes_received(&operation) }.unwrap_or(0);
                 // SAFETY: the helper's only requirement is a live COM object, which this scope
                 // holds for the call.
                 let total_bytes_expected = unsafe { download_total_bytes(&operation) };
@@ -245,21 +245,21 @@ pub(super) fn register_download_starting_handler(
                     };
                     let now = Instant::now();
                     let elapsed = now.duration_since(entry.last_progress_emit);
-                    let delta = bytes_written.saturating_sub(entry.last_progress_bytes);
+                    let delta = bytes_received.saturating_sub(entry.last_progress_bytes);
                     if elapsed < DOWNLOAD_PROGRESS_MIN_INTERVAL
                         && delta < DOWNLOAD_PROGRESS_MIN_BYTES
                     {
                         false
                     } else {
                         entry.last_progress_emit = now;
-                        entry.last_progress_bytes = bytes_written;
+                        entry.last_progress_bytes = bytes_received;
                         true
                     }
                 };
                 if should_emit {
                     progress_queue.navigation(NavigationEvent::DownloadProgress {
                         id,
-                        bytes_written,
+                        bytes_received,
                         total_bytes_expected,
                     });
                 }
@@ -283,7 +283,7 @@ pub(super) fn register_download_starting_handler(
             }
             // SAFETY: the helper's only requirement is a live COM object, which this scope
             // holds for the call.
-            let bytes_written = unsafe { download_bytes_received(&operation) }.unwrap_or(0);
+            let bytes_received = unsafe { download_bytes_received(&operation) }.unwrap_or(0);
             // SAFETY: the helper's only requirement is a live COM object, which this scope
             // holds for the call.
             let reason = unsafe { download_interrupt_reason(&operation) }
@@ -299,7 +299,7 @@ pub(super) fn register_download_starting_handler(
                 });
                 state_queue.navigation(NavigationEvent::DownloadProgress {
                     id,
-                    bytes_written,
+                    bytes_received,
                     total_bytes_expected,
                 });
                 return Ok(());
@@ -311,7 +311,7 @@ pub(super) fn register_download_starting_handler(
             let Some(entry) = entry else { return Ok(()) };
             let progress = NavigationEvent::DownloadProgress {
                 id,
-                bytes_written,
+                bytes_received,
                 total_bytes_expected: entry.total_bytes_expected,
             };
             let result = if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {

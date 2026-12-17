@@ -138,10 +138,10 @@ fn on_download_started(
 
     // Per-download progress throttle + cumulative-bytes counter.
     let last_progress = Rc::new(Cell::new(Instant::now() - Duration::from_secs(1)));
-    let bytes_written = Rc::new(Cell::new(0u64));
+    let bytes_received = Rc::new(Cell::new(0u64));
 
     let lp = last_progress.clone();
-    let bw = bytes_written.clone();
+    let bw = bytes_received.clone();
     let progress_state = state.clone();
     // webkit6's `connect_received_data` closure signature is
     // `Fn(&Download, u64)` — `u64` matches the GTK 3 precedent and
@@ -156,7 +156,7 @@ fn on_download_started(
                 .events
                 .push_back(NavigationEvent::DownloadProgress {
                     id,
-                    bytes_written: bw.get(),
+                    bytes_received: bw.get(),
                     total_bytes_expected,
                 });
         }

@@ -652,7 +652,7 @@ impl Cli {
                         eprintln!("demo-mac: --dump-every needs a positive integer, got '{value}'");
                         0
                     });
-                }
+                },
                 "--color-pipeline" => {
                     let value = iter.next().unwrap_or_default();
                     cli.color_pipeline = match value.as_str() {
@@ -664,9 +664,9 @@ impl Cli {
                                 "demo-mac: --color-pipeline expects srgb|p3|hdr, got '{other}' — keeping default (srgb)"
                             );
                             scrying::ColorPipeline::Srgb
-                        }
+                        },
                     };
-                }
+                },
                 "--resize-test" => cli.resize_test = true,
                 "--profile-test" => cli.profile_test = true,
                 "--two-tabs" => cli.two_tabs = true,
@@ -684,13 +684,13 @@ impl Cli {
                     cli.capture_test = true;
                     cli.capture = true;
                     cli.visible = true;
-                }
+                },
                 "--stress-test" => {
                     cli.stress_test = true;
                     cli.capture_test = true;
                     cli.capture = true;
                     cli.visible = true;
-                }
+                },
                 "--visible" => cli.visible = true,
                 _ => eprintln!("demo-mac: unknown arg: {arg}"),
             }
@@ -772,7 +772,7 @@ struct BrowserTestState {
     pdf_bytes: Option<usize>,
     pdf_error: Option<String>,
     /// Most recent page marker observed through the page's
-    /// `loaded:*` web message. Unlike `SourceChanged`, this proves
+    /// `loaded:*` web message. Unlike `AddressChanged`, this proves
     /// the document script ran before the test issues its next
     /// navigation or browser command.
     last_loaded_page: String,
@@ -812,7 +812,7 @@ struct InteractionStateTestState {
     /// later in the run to verify round-trip correctness.
     serialized: Option<Vec<u8>>,
     /// Most recent URL observed via a `Completed` event. Stricter
-    /// than `SourceChanged` — only fires once WebKit has fully
+    /// than `AddressChanged` — only fires once WebKit has fully
     /// committed the navigation into its back-forward list, so the
     /// test can fire the next `load_url` without racing the
     /// previous nav out of the history stack.
@@ -853,7 +853,7 @@ struct TwoTabsTestState {
 fn nav_event_url(event: &NavigationEvent) -> Option<String> {
     match event {
         NavigationEvent::Starting { url }
-        | NavigationEvent::SourceChanged { url }
+        | NavigationEvent::AddressChanged { url }
         | NavigationEvent::Completed { url, .. }
         | NavigationEvent::NewWindowRequested { url }
         | NavigationEvent::AuthChallenged { url, .. } => Some(url.clone()),
@@ -1138,11 +1138,11 @@ impl ApplicationHandler for App {
                     println!("SCRY_STRESS_PID={}", std::process::id());
                 }
                 self.state = Some(state);
-            }
+            },
             Err(error) => {
                 eprintln!("demo-mac: initialization failed: {error}");
                 event_loop.exit();
-            }
+            },
         }
     }
 
@@ -1231,11 +1231,11 @@ impl ApplicationHandler for App {
                     Ok(()) => {
                         println!("demo-mac: start_capture_async kicked off");
                         state.capture_started = true;
-                    }
+                    },
                     Err(error) => {
                         eprintln!("demo-mac: start_capture_async failed: {error}");
                         state.capture_started = true;
-                    }
+                    },
                 }
             }
             // Resize-test driver: programmatically resize the
@@ -1283,7 +1283,7 @@ impl ApplicationHandler for App {
                             // Live: request a redraw to drive the wgpu loop.
                             state.window.request_redraw();
                         }
-                    }
+                    },
                     CaptureStatus::Failed(msg) => {
                         eprintln!("demo-mac: capture failed: {msg}");
                         if let Some(test) = state.capture_test.as_mut() {
@@ -1295,7 +1295,7 @@ impl ApplicationHandler for App {
                         }
                         event_loop.exit();
                         return;
-                    }
+                    },
                     CaptureStatus::Starting | CaptureStatus::Idle => {
                         // Still spinning up; keep polling.
                         if let Some(test) = state.capture_test.as_ref() {
@@ -1319,8 +1319,8 @@ impl ApplicationHandler for App {
                                 return;
                             }
                         }
-                    }
-                    _ => {}
+                    },
+                    _ => {},
                 }
             }
         }
@@ -1347,13 +1347,13 @@ impl ApplicationHandler for App {
                         } else {
                             println!("demo-mac: probe-snapshot saved to demo-mac-snapshot.png");
                         }
-                    }
+                    },
                     Ok(_) => {
                         eprintln!("demo-mac: poll_snapshot returned non-CpuRgba frame");
-                    }
+                    },
                     Err(error) => {
                         eprintln!("demo-mac: probe snapshot failed: {error}");
-                    }
+                    },
                 }
                 event_loop.exit();
             }
@@ -1372,10 +1372,10 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
-            }
+            },
             WindowEvent::Occluded(occluded) if state.capture_test.is_some() => {
                 println!("demo-mac: capture host occluded={occluded}");
-            }
+            },
             WindowEvent::Resized(new_size) => {
                 // The startup code in `App::resumed` wires three
                 // distinct webview layouts depending on flags:
@@ -1418,7 +1418,7 @@ impl ApplicationHandler for App {
                 if let Some(render) = state.render.as_mut() {
                     render.resize(new_size.width, new_size.height);
                 }
-            }
+            },
             WindowEvent::RedrawRequested => {
                 if let Some(render) = state.render.as_mut() {
                     let result = if state.capture_test.is_some() {
@@ -1430,7 +1430,7 @@ impl ApplicationHandler for App {
                         eprintln!("demo-mac: render failed: {error}");
                     }
                 }
-            }
+            },
             WindowEvent::CursorMoved { position, .. } => {
                 state.cursor = Some(position);
                 // Only synthesize a host→producer mouse event when
@@ -1450,7 +1450,7 @@ impl ApplicationHandler for App {
                     };
                     let _ = state.producer.send_mouse_input(event);
                 }
-            }
+            },
             WindowEvent::MouseInput {
                 state: btn_state,
                 button,
@@ -1463,30 +1463,30 @@ impl ApplicationHandler for App {
                     (MouseButton::Right, ElementState::Released) => MouseEventKind::RightButtonUp,
                     (MouseButton::Middle, ElementState::Pressed) => {
                         MouseEventKind::MiddleButtonDown
-                    }
+                    },
                     (MouseButton::Middle, ElementState::Released) => MouseEventKind::MiddleButtonUp,
                     _ => return,
                 };
                 match (button, btn_state) {
                     (MouseButton::Left, ElementState::Pressed) => {
                         state.mouse_buttons.left_button = true
-                    }
+                    },
                     (MouseButton::Left, ElementState::Released) => {
                         state.mouse_buttons.left_button = false
-                    }
+                    },
                     (MouseButton::Right, ElementState::Pressed) => {
                         state.mouse_buttons.right_button = true
-                    }
+                    },
                     (MouseButton::Right, ElementState::Released) => {
                         state.mouse_buttons.right_button = false
-                    }
+                    },
                     (MouseButton::Middle, ElementState::Pressed) => {
                         state.mouse_buttons.middle_button = true
-                    }
+                    },
                     (MouseButton::Middle, ElementState::Released) => {
                         state.mouse_buttons.middle_button = false
-                    }
-                    _ => {}
+                    },
+                    _ => {},
                 }
                 if state.capture_kickoff_at.is_some() {
                     let point = state
@@ -1500,7 +1500,7 @@ impl ApplicationHandler for App {
                         point,
                     });
                 }
-            }
+            },
             WindowEvent::MouseWheel { delta, .. } => {
                 if state.capture_kickoff_at.is_none() {
                     // Overlay mode: AppKit delivers the wheel
@@ -1514,7 +1514,7 @@ impl ApplicationHandler for App {
                         // matches what AppKit reports for line-units
                         // on most mice.
                         ((x * 16.0) as i32, (y * 16.0) as i32)
-                    }
+                    },
                     winit::event::MouseScrollDelta::PixelDelta(p) => (p.x as i32, p.y as i32),
                 };
                 let point = state
@@ -1537,17 +1537,17 @@ impl ApplicationHandler for App {
                         point,
                     });
                 }
-            }
+            },
             WindowEvent::ModifiersChanged(modifiers) => {
                 state.modifiers.shift = modifiers.state().shift_key();
                 state.modifiers.control = modifiers.state().control_key();
                 state.modifiers.alt = modifiers.state().alt_key();
                 state.modifiers.meta = modifiers.state().super_key();
-            }
+            },
             WindowEvent::KeyboardInput { event, .. } => {
                 handle_key(state, event);
-            }
-            _ => {}
+            },
+            _ => {},
         }
 
         drain_events(state);
@@ -1572,7 +1572,7 @@ fn handle_key(state: &mut AppState, event: KeyEvent) {
                     println!("demo-mac: snapshot requested — will save when ready");
                 }
                 return;
-            }
+            },
             "m" | "M" => {
                 if let Err(error) = state
                     .producer
@@ -1583,8 +1583,8 @@ fn handle_key(state: &mut AppState, event: KeyEvent) {
                     println!("demo-mac: posted host->JS message");
                 }
                 return;
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 
@@ -1649,28 +1649,28 @@ fn drain_events(state: &mut AppState) {
                             _total_bytes_expected: *total_bytes_expected,
                         },
                     );
-                }
+                },
                 NavigationEvent::DownloadProgress { id, .. } => {
                     test.progress_seen.insert(*id);
-                }
+                },
                 NavigationEvent::DownloadFinished { id, error, .. } => {
                     test.finished.insert(*id, error.clone());
-                }
+                },
                 NavigationEvent::DownloadCancelled {
                     id, resume_data, ..
                 } => {
                     test.cancelled.insert(*id, resume_data.clone());
-                }
+                },
                 NavigationEvent::AuthChallenged { source, .. } => match source {
                     scrying::AuthSource::Download => {
                         test.download_level_auth_seen = true;
-                    }
+                    },
                     scrying::AuthSource::Page => {
                         test.page_level_auth_seen = true;
-                    }
-                    _ => {}
+                    },
+                    _ => {},
                 },
-                _ => {}
+                _ => {},
             }
         }
     }
@@ -1718,7 +1718,7 @@ fn drain_events(state: &mut AppState) {
                     "move" => pointer.saw_move = true,
                     "up" => pointer.saw_up = true,
                     "leave" => pointer.saw_leave = true,
-                    _ => {}
+                    _ => {},
                 }
             }
         }
@@ -1737,9 +1737,9 @@ fn drain_events(state: &mut AppState) {
                         Ok(()) => println!("demo-mac: snapshot saved to demo-mac-snapshot.png"),
                         Err(error) => {
                             eprintln!("demo-mac: snapshot save failed: {error}")
-                        }
+                        },
                     }
-                }
+                },
                 Ok(_) => eprintln!("demo-mac: poll_snapshot returned non-CpuRgba"),
                 Err(error) => eprintln!("demo-mac: snapshot failed: {error}"),
             }
@@ -1766,7 +1766,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             scripted.enter(ScriptedStep::AwaitReady);
-        }
+        },
         ScriptedStep::AwaitReady => {
             if scripted.saw_ready {
                 println!("demo-mac: scripted: page ready");
@@ -1775,7 +1775,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 scripted.failures.push("page never posted 'ready'".into());
                 scripted.enter(ScriptedStep::Done);
             }
-        }
+        },
         ScriptedStep::PostMessage => {
             // Slice E: host → JS message.
             if let Err(e) = state.producer.post_web_message("ping-from-host") {
@@ -1784,7 +1784,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             scripted.enter(ScriptedStep::AwaitEcho);
-        }
+        },
         ScriptedStep::AwaitEcho => {
             if scripted.saw_echo {
                 println!("demo-mac: scripted: JS echoed host message");
@@ -1795,7 +1795,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     .push("JS never echoed host message".into());
                 scripted.enter(ScriptedStep::Scroll);
             }
-        }
+        },
         ScriptedStep::Scroll => {
             // Slice G: scroll wheel forwarding. Send several wheel
             // events; we assert the producer dispatches them
@@ -1835,7 +1835,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 println!("demo-mac: scripted: 6 ScrollWheel events dispatched without error");
             }
             scripted.enter(ScriptedStep::AwaitScroll);
-        }
+        },
         ScriptedStep::AwaitScroll => {
             if scripted.saw_scroll {
                 println!("demo-mac: scripted: page reported scroll (bonus end-to-end)");
@@ -1847,7 +1847,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 // step.
                 scripted.enter(ScriptedStep::FocusForKeys);
             }
-        }
+        },
         ScriptedStep::FocusForKeys => {
             // Click the input box so the keyboard events have a
             // focused target. The test HTML places the input near
@@ -1874,7 +1874,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 eprintln!("demo-mac: scripted: move_focus failed: {e}");
             }
             scripted.enter(ScriptedStep::SendKeys);
-        }
+        },
         ScriptedStep::SendKeys => {
             if elapsed < Duration::from_millis(150) {
                 return; // brief pause to let focus settle
@@ -1923,7 +1923,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 println!("demo-mac: scripted: 3 KeyDown/KeyUp pairs dispatched without error");
             }
             scripted.enter(ScriptedStep::AwaitTyped);
-        }
+        },
         ScriptedStep::AwaitTyped => {
             if scripted.saw_typed == scripted.typed_expected && !scripted.typed_expected.is_empty()
             {
@@ -1937,7 +1937,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 // delivery is best-effort for synthetic events.
                 scripted.enter(ScriptedStep::Done);
             }
-        }
+        },
         ScriptedStep::Done => {
             // Assert the push-model `set_cursor_handler` callback
             // fired at least once over the test run. The
@@ -1966,7 +1966,7 @@ fn advance_scripted(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 }
                 std::process::exit(1);
             }
-        }
+        },
     }
 }
 
@@ -2026,13 +2026,13 @@ fn advance_profile_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 test.cookie_name
             );
             step_to!(ProfileStep::AwaitSet);
-        }
+        },
         ProfileStep::AwaitSet => {
             if await_ms!(250) {
                 return;
             }
             step_to!(ProfileStep::QueryProducer1);
-        }
+        },
         ProfileStep::QueryProducer1 => {
             if let Err(e) = state.producer.request_all_cookies() {
                 test.failures
@@ -2041,7 +2041,7 @@ fn advance_profile_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(ProfileStep::AwaitQuery1);
-        }
+        },
         ProfileStep::AwaitQuery1 => {
             if let Some(cookies) = state.producer.poll_cookies() {
                 println!(
@@ -2055,7 +2055,7 @@ fn advance_profile_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     .push("producer #1's poll_cookies never returned".into());
                 step_to!(ProfileStep::Done);
             }
-        }
+        },
         ProfileStep::QueryProducer2 => {
             let Some(second) = state.second_producer.as_mut() else {
                 test.failures
@@ -2070,7 +2070,7 @@ fn advance_profile_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(ProfileStep::AwaitQuery2);
-        }
+        },
         ProfileStep::AwaitQuery2 => {
             let Some(second) = state.second_producer.as_mut() else {
                 test.failures
@@ -2090,7 +2090,7 @@ fn advance_profile_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     .push("producer #2's poll_cookies never returned".into());
                 step_to!(ProfileStep::Done);
             }
-        }
+        },
         ProfileStep::Verify => {
             let in_p1 = test
                 .producer1_cookies
@@ -2115,7 +2115,7 @@ fn advance_profile_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 ));
             }
             step_to!(ProfileStep::Done);
-        }
+        },
         ProfileStep::Done => {
             if test.failures.is_empty() {
                 println!(
@@ -2135,7 +2135,7 @@ fn advance_profile_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 }
                 std::process::exit(1);
             }
-        }
+        },
     }
 }
 
@@ -2173,7 +2173,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(BrowserTestStep::AwaitFirst);
-        }
+        },
         BrowserTestStep::AwaitFirst => {
             if test.last_loaded_page == "history-1" {
                 println!("demo-mac: browser-test: history-1 loaded");
@@ -2182,7 +2182,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 test.failures.push("history-1 never loaded".into());
                 step_to!(BrowserTestStep::Done);
             }
-        }
+        },
         BrowserTestStep::LoadSecond => {
             if let Err(e) = state.producer.load_url("scrying-test://history-2") {
                 test.failures.push(format!("load history-2: {e}"));
@@ -2190,7 +2190,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(BrowserTestStep::AwaitSecond);
-        }
+        },
         BrowserTestStep::AwaitSecond => {
             if test.last_loaded_page == "history-2" {
                 println!("demo-mac: browser-test: history-2 loaded");
@@ -2199,7 +2199,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 test.failures.push("history-2 never loaded".into());
                 step_to!(BrowserTestStep::Done);
             }
-        }
+        },
         BrowserTestStep::GoBack => {
             // Settle so WKWebView's back-forward list catches up
             // with the just-completed second load. The
@@ -2220,13 +2220,13 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 Ok(false) => {
                     test.failures.push("go_back returned Ok(false)".into());
                     step_to!(BrowserTestStep::ApplySettings);
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!("go_back: {e}"));
                     step_to!(BrowserTestStep::ApplySettings);
-                }
+                },
             }
-        }
+        },
         BrowserTestStep::AwaitBack => {
             if test.last_completed_url.contains("history-1") {
                 println!("demo-mac: browser-test: go_back navigated to history-1");
@@ -2238,7 +2238,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 ));
                 step_to!(BrowserTestStep::ApplySettings);
             }
-        }
+        },
         BrowserTestStep::GoForward => {
             // Brief settle so WebKit's history stack catches up
             // with the just-completed go_back navigation. Without
@@ -2252,13 +2252,13 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 Ok(false) => {
                     test.failures.push("go_forward returned Ok(false)".into());
                     step_to!(BrowserTestStep::ApplySettings);
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!("go_forward: {e}"));
                     step_to!(BrowserTestStep::ApplySettings);
-                }
+                },
             }
-        }
+        },
         BrowserTestStep::AwaitForward => {
             if test.last_completed_url.contains("history-2") {
                 println!("demo-mac: browser-test: go_forward navigated to history-2");
@@ -2270,7 +2270,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 ));
                 step_to!(BrowserTestStep::ApplySettings);
             }
-        }
+        },
         BrowserTestStep::ApplySettings => {
             // Item 3: settings.
             let settings = scrying::WebSurfaceSettings {
@@ -2287,7 +2287,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 test.failures.push("apply_settings returned Err".into());
             }
             step_to!(BrowserTestStep::NavigateForFind);
-        }
+        },
         BrowserTestStep::NavigateForFind => {
             if let Err(e) = state.producer.load_url("scrying-test://find-target") {
                 test.failures.push(format!("load find-target: {e}"));
@@ -2295,7 +2295,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(BrowserTestStep::AwaitFindPage);
-        }
+        },
         BrowserTestStep::AwaitFindPage => {
             if test.last_loaded_page == "find-target" {
                 step_to!(BrowserTestStep::FindInPage);
@@ -2303,7 +2303,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 test.failures.push("find-target never loaded".into());
                 step_to!(BrowserTestStep::RequestPdf);
             }
-        }
+        },
         BrowserTestStep::FindInPage => {
             if await_ms!(150) {
                 return;
@@ -2316,7 +2316,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(BrowserTestStep::AwaitFindResult);
-        }
+        },
         BrowserTestStep::AwaitFindResult => {
             if let Some(matched) = state.producer.poll_find_match() {
                 test.find_result = Some(matched);
@@ -2331,7 +2331,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 test.failures.push("find_in_page never completed".into());
                 step_to!(BrowserTestStep::RequestPdf);
             }
-        }
+        },
         BrowserTestStep::RequestPdf => {
             if let Err(e) = state.producer.request_pdf() {
                 test.failures.push(format!("request_pdf: {e}"));
@@ -2339,7 +2339,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(BrowserTestStep::AwaitPdfResult);
-        }
+        },
         BrowserTestStep::AwaitPdfResult => {
             if let Some(result) = state.producer.poll_pdf() {
                 match result {
@@ -2352,23 +2352,23 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                             test.failures
                                 .push(format!("PDF rendered but suspiciously small ({len} bytes)"));
                         }
-                    }
+                    },
                     Err(msg) => {
                         test.pdf_error = Some(msg.clone());
                         test.failures.push(format!("PDF render failed: {msg}"));
-                    }
+                    },
                 }
                 step_to!(BrowserTestStep::Done);
             } else if elapsed > Duration::from_secs(5) {
                 test.failures.push("request_pdf never completed".into());
                 step_to!(BrowserTestStep::Done);
             }
-        }
+        },
         BrowserTestStep::Done => {
             if test.failures.is_empty() {
                 println!("demo-mac: browser-test: PASS — items 1, 3, 4, 9 verified at runtime");
                 println!(
-                    "  - history controls (go_back/go_forward observed via SourceChanged events)"
+                    "  - history controls (go_back/go_forward observed via AddressChanged events)"
                 );
                 println!("  - settings (apply_settings returned Ok)");
                 println!(
@@ -2392,7 +2392,7 @@ fn advance_browser_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 }
                 std::process::exit(1);
             }
-        }
+        },
     }
 }
 
@@ -2434,7 +2434,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 return;
             }
             step_to!(InteractionStateStep::AwaitA);
-        }
+        },
         InteractionStateStep::AwaitA => {
             if test.last_completed_url == A {
                 step_to!(InteractionStateStep::LoadB);
@@ -2442,7 +2442,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 test.failures.push("page A never loaded".into());
                 step_to!(InteractionStateStep::Done);
             }
-        }
+        },
         InteractionStateStep::LoadB => {
             if let Err(e) = state.producer.load_url(B) {
                 test.failures.push(format!("load B: {e}"));
@@ -2450,7 +2450,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 return;
             }
             step_to!(InteractionStateStep::AwaitB);
-        }
+        },
         InteractionStateStep::AwaitB => {
             if test.last_completed_url == B {
                 step_to!(InteractionStateStep::LoadC);
@@ -2458,7 +2458,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 test.failures.push("page B never loaded".into());
                 step_to!(InteractionStateStep::Done);
             }
-        }
+        },
         InteractionStateStep::LoadC => {
             if let Err(e) = state.producer.load_url(C) {
                 test.failures.push(format!("load C: {e}"));
@@ -2466,7 +2466,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 return;
             }
             step_to!(InteractionStateStep::AwaitC);
-        }
+        },
         InteractionStateStep::AwaitC => {
             if test.last_completed_url == C {
                 step_to!(InteractionStateStep::Serialize);
@@ -2474,7 +2474,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 test.failures.push("page C never loaded".into());
                 step_to!(InteractionStateStep::Done);
             }
-        }
+        },
         InteractionStateStep::Serialize => {
             // Settle so WebKit commits C into its back-forward list.
             // serialize_interaction_state pulls a snapshot of that
@@ -2490,19 +2490,19 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                     );
                     test.serialized = Some(bytes);
                     step_to!(InteractionStateStep::GoBackOne);
-                }
+                },
                 Some(_) => {
                     test.failures
                         .push("serialize_interaction_state returned empty blob".into());
                     step_to!(InteractionStateStep::Done);
-                }
+                },
                 None => {
                     test.failures
                         .push("serialize_interaction_state returned None".into());
                     step_to!(InteractionStateStep::Done);
-                }
+                },
             }
-        }
+        },
         InteractionStateStep::GoBackOne => {
             if await_ms!(150) {
                 return;
@@ -2512,13 +2512,13 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 Ok(false) => {
                     test.failures.push("go_back #1 returned Ok(false)".into());
                     step_to!(InteractionStateStep::Done);
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!("go_back #1: {e}"));
                     step_to!(InteractionStateStep::Done);
-                }
+                },
             }
-        }
+        },
         InteractionStateStep::AwaitBackOne => {
             if test.last_completed_url == B {
                 step_to!(InteractionStateStep::GoBackTwo);
@@ -2529,7 +2529,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 ));
                 step_to!(InteractionStateStep::Done);
             }
-        }
+        },
         InteractionStateStep::GoBackTwo => {
             if await_ms!(150) {
                 return;
@@ -2539,13 +2539,13 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 Ok(false) => {
                     test.failures.push("go_back #2 returned Ok(false)".into());
                     step_to!(InteractionStateStep::Done);
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!("go_back #2: {e}"));
                     step_to!(InteractionStateStep::Done);
-                }
+                },
             }
-        }
+        },
         InteractionStateStep::AwaitBackTwo => {
             if test.last_completed_url == A {
                 step_to!(InteractionStateStep::Restore);
@@ -2556,7 +2556,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 ));
                 step_to!(InteractionStateStep::Done);
             }
-        }
+        },
         InteractionStateStep::Restore => {
             if await_ms!(150) {
                 return;
@@ -2567,23 +2567,23 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                     test.failures.push("no serialized blob to restore".into());
                     step_to!(InteractionStateStep::Done);
                     return;
-                }
+                },
             };
             // Clear the URL tracker so we can detect the post-restore
-            // SourceChanged unambiguously.
+            // AddressChanged unambiguously.
             test.last_completed_url.clear();
             match state.producer.restore_interaction_state(&bytes) {
                 Ok(()) => {
                     println!("demo-mac: interaction-state-test: restore_interaction_state ok");
                     step_to!(InteractionStateStep::AwaitRestore);
-                }
+                },
                 Err(e) => {
                     test.failures
                         .push(format!("restore_interaction_state: {e}"));
                     step_to!(InteractionStateStep::Done);
-                }
+                },
             }
-        }
+        },
         InteractionStateStep::AwaitRestore => {
             if test.last_completed_url == C {
                 println!("demo-mac: interaction-state-test: restored to C");
@@ -2595,7 +2595,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 ));
                 step_to!(InteractionStateStep::Done);
             }
-        }
+        },
         InteractionStateStep::Verify => {
             // After restoring the state captured at C with history
             // [A, B, *C], we expect: at C, can_go_back true, can_go_forward false.
@@ -2611,7 +2611,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                     .push("post-restore can_go_forward was true (expected false)".into());
             }
             step_to!(InteractionStateStep::Done);
-        }
+        },
         InteractionStateStep::Done => {
             if test.failures.is_empty() {
                 println!(
@@ -2630,7 +2630,7 @@ fn advance_interaction_state_test(state: &mut AppState, event_loop: &ActiveEvent
                 }
                 std::process::exit(1);
             }
-        }
+        },
     }
 }
 
@@ -2674,7 +2674,7 @@ fn advance_pointer_input_test(state: &mut AppState, event_loop: &ActiveEventLoop
                 return;
             }
             step_to!(PointerInputStep::AwaitReady);
-        }
+        },
         PointerInputStep::AwaitReady => {
             if test.saw_ready {
                 println!("demo-mac: pointer-input-test: page ready");
@@ -2684,7 +2684,7 @@ fn advance_pointer_input_test(state: &mut AppState, event_loop: &ActiveEventLoop
                     .push("pointer page never posted 'ready'".into());
                 step_to!(PointerInputStep::Done);
             }
-        }
+        },
         PointerInputStep::SendDown => {
             // Brief settle so JS listeners are attached before we
             // start firing events at the document.
@@ -2705,7 +2705,7 @@ fn advance_pointer_input_test(state: &mut AppState, event_loop: &ActiveEventLoop
                 return;
             }
             step_to!(PointerInputStep::SendMove);
-        }
+        },
         PointerInputStep::SendMove => {
             if await_ms!(50) {
                 return;
@@ -2725,7 +2725,7 @@ fn advance_pointer_input_test(state: &mut AppState, event_loop: &ActiveEventLoop
                 return;
             }
             step_to!(PointerInputStep::SendUp);
-        }
+        },
         PointerInputStep::SendUp => {
             if await_ms!(50) {
                 return;
@@ -2744,7 +2744,7 @@ fn advance_pointer_input_test(state: &mut AppState, event_loop: &ActiveEventLoop
                 return;
             }
             step_to!(PointerInputStep::SendLeave);
-        }
+        },
         PointerInputStep::SendLeave => {
             if await_ms!(50) {
                 return;
@@ -2764,7 +2764,7 @@ fn advance_pointer_input_test(state: &mut AppState, event_loop: &ActiveEventLoop
                 return;
             }
             step_to!(PointerInputStep::Verify);
-        }
+        },
         PointerInputStep::Verify => {
             // Settle so the synthesized events have time to traverse
             // WebKit's input pipeline and fire JS listeners.
@@ -2787,7 +2787,7 @@ fn advance_pointer_input_test(state: &mut AppState, event_loop: &ActiveEventLoop
             // synthesize one in response to a `mouseExited:` on a
             // single-element document. We log without failing.
             step_to!(PointerInputStep::Done);
-        }
+        },
         PointerInputStep::Done => {
             if test.failures.is_empty() {
                 println!(
@@ -2809,7 +2809,7 @@ fn advance_pointer_input_test(state: &mut AppState, event_loop: &ActiveEventLoop
                 }
                 std::process::exit(1);
             }
-        }
+        },
     }
 }
 
@@ -2873,7 +2873,7 @@ fn advance_incognito_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 test.cookie_name
             );
             step_to!(IncognitoStep::AwaitSet);
-        }
+        },
         IncognitoStep::AwaitSet => {
             // `setCookie:completionHandler:` is fire-and-forget on
             // our side; give Apple's cookie store a beat to commit
@@ -2882,7 +2882,7 @@ fn advance_incognito_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(IncognitoStep::QueryIncognito);
-        }
+        },
         IncognitoStep::QueryIncognito => {
             if let Err(e) = state.producer.request_all_cookies() {
                 test.failures
@@ -2891,7 +2891,7 @@ fn advance_incognito_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(IncognitoStep::AwaitQueryIncognito);
-        }
+        },
         IncognitoStep::AwaitQueryIncognito => {
             if let Some(cookies) = state.producer.poll_cookies() {
                 println!(
@@ -2905,7 +2905,7 @@ fn advance_incognito_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     .push("incognito producer's poll_cookies never returned".into());
                 step_to!(IncognitoStep::Done);
             }
-        }
+        },
         IncognitoStep::QueryPersistent => {
             let Some(second) = state.second_producer.as_mut() else {
                 test.failures
@@ -2920,7 +2920,7 @@ fn advance_incognito_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(IncognitoStep::AwaitQueryPersistent);
-        }
+        },
         IncognitoStep::AwaitQueryPersistent => {
             let Some(second) = state.second_producer.as_mut() else {
                 test.failures
@@ -2940,7 +2940,7 @@ fn advance_incognito_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     .push("persistent producer's poll_cookies never returned".into());
                 step_to!(IncognitoStep::Done);
             }
-        }
+        },
         IncognitoStep::Verify => {
             let observed = test
                 .incognito_cookies
@@ -2972,7 +2972,7 @@ fn advance_incognito_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 ));
             }
             step_to!(IncognitoStep::Done);
-        }
+        },
         IncognitoStep::Done => {
             if test.failures.is_empty() {
                 println!(
@@ -2990,7 +2990,7 @@ fn advance_incognito_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 }
                 std::process::exit(1);
             }
-        }
+        },
     }
 }
 
@@ -3076,7 +3076,7 @@ fn advance_capture_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
             if let Some(test) = state.capture_test.as_mut() {
                 test.frame_dims.push(dims);
             }
-        }
+        },
         Ok(Some(_other)) => {
             if let Some(test) = state.capture_test.as_mut() {
                 test.failures
@@ -3084,11 +3084,11 @@ fn advance_capture_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
             }
             finalize_capture_test(state, event_loop);
             return;
-        }
+        },
         Ok(None) => {
             // No new sample yet; SCK delivers at display refresh
             // (~16ms). Stay in this state and wait for next tick.
-        }
+        },
         Err(error) => {
             if state
                 .capture_test
@@ -3103,7 +3103,7 @@ fn advance_capture_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
             }
             finalize_capture_test(state, event_loop);
             return;
-        }
+        },
     }
 
     if state
@@ -3307,7 +3307,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(DownloadStep::PhaseAAwaitFinish);
-        }
+        },
         DownloadStep::PhaseAAwaitFinish => {
             // Find the most-recent (by ID) DownloadStarted; once a
             // matching DownloadFinished is recorded we move on.
@@ -3334,7 +3334,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 ));
                 step_to!(DownloadStep::Done);
             }
-        }
+        },
         DownloadStep::PhaseAVerifyFile => {
             let Some(id) = test.phase_a_id else {
                 step_to!(DownloadStep::Done);
@@ -3348,7 +3348,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                         .push("phase A: lost DownloadStarted record".into());
                     step_to!(DownloadStep::Done);
                     return;
-                }
+                },
             };
             if path.as_os_str().is_empty() {
                 test.failures.push(format!(
@@ -3388,22 +3388,22 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                             path.display()
                         );
                     }
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!(
                         "phase A: couldn't read destination file {}: {e}",
                         path.display()
                     ));
-                }
+                },
             }
             step_to!(DownloadStep::PhaseBInstallCancelHandler);
-        }
+        },
         DownloadStep::PhaseBInstallCancelHandler => {
             state
                 .producer
                 .set_download_handler(|_request| DownloadDecision::Cancel);
             step_to!(DownloadStep::PhaseBLoad);
-        }
+        },
         DownloadStep::PhaseBLoad => {
             // Brief settle so the previous nav's residual events
             // don't bleed into phase B's ID accounting.
@@ -3416,7 +3416,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(DownloadStep::PhaseBAwaitCancel);
-        }
+        },
         DownloadStep::PhaseBAwaitCancel => {
             // Phase B's download ID is the largest one observed in
             // either `started` (if WebKit happened to emit one
@@ -3458,7 +3458,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
             // future test runs that share the same producer.
             state.producer.clear_download_handler();
             step_to!(DownloadStep::PhaseCCancelUnknown);
-        }
+        },
         DownloadStep::PhaseCCancelUnknown => {
             match state.producer.cancel_download(DownloadId(99_999_999)) {
                 Ok(false) => {
@@ -3466,7 +3466,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     println!(
                         "demo-mac: download-test: phase C: cancel_download(unknown) returned Ok(false) as expected"
                     );
-                }
+                },
                 Ok(true) => test
                     .failures
                     .push("phase C: cancel_download(unknown) returned Ok(true)".into()),
@@ -3475,7 +3475,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     .push(format!("phase C: cancel_download(unknown): {e}")),
             }
             step_to!(DownloadStep::PhaseDInstallAuthHandler);
-        }
+        },
         DownloadStep::PhaseDInstallAuthHandler => {
             // The shared auth handler covers both page-level and
             // download-level auth challenges; for this test we
@@ -3493,7 +3493,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 }
             });
             step_to!(DownloadStep::PhaseDLoad);
-        }
+        },
         DownloadStep::PhaseDLoad => {
             // Brief settle so phase C's residual events don't bleed
             // into phase D's ID accounting.
@@ -3515,7 +3515,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(DownloadStep::PhaseDAwaitFinish);
-        }
+        },
         DownloadStep::PhaseDAwaitFinish => {
             // Phase D's download is the largest ID greater than the
             // ones we've already attributed to A and B.
@@ -3554,7 +3554,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                         .push("phase D: DownloadFinished without matching DownloadStarted".into());
                     step_to!(DownloadStep::Done);
                     return;
-                }
+                },
             };
             match std::fs::read(&path) {
                 Ok(actual) => {
@@ -3577,17 +3577,17 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                                 .into(),
                         );
                     }
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!(
                         "phase D: couldn't read auth-protected destination file {}: {e}",
                         path.display()
                     ));
-                }
+                },
             }
             state.producer.clear_auth_handler();
             step_to!(DownloadStep::PhaseELoad);
-        }
+        },
         DownloadStep::PhaseELoad => {
             // Brief settle so phase D residue clears.
             if await_ms!(150) {
@@ -3601,7 +3601,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 return;
             }
             step_to!(DownloadStep::PhaseEAwaitProgress);
-        }
+        },
         DownloadStep::PhaseEAwaitProgress => {
             // Find a Started for this phase (id greater than every
             // earlier phase's id) and wait for at least one
@@ -3644,7 +3644,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
             // WebKit to capture resume_data.
             test.phase_e_id = Some(id);
             step_to!(DownloadStep::PhaseECancel);
-        }
+        },
         DownloadStep::PhaseECancel => {
             let Some(id) = test.phase_e_id else {
                 step_to!(DownloadStep::Done);
@@ -3669,20 +3669,20 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                         id.0
                     );
                     step_to!(DownloadStep::PhaseEAwaitCancel);
-                }
+                },
                 Ok(false) => {
                     test.failures.push(format!(
                         "phase E: cancel_download({}) returned Ok(false) — entry was pruned before cancel",
                         id.0
                     ));
                     step_to!(DownloadStep::Done);
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!("phase E: cancel_download: {e}"));
                     step_to!(DownloadStep::Done);
-                }
+                },
             }
-        }
+        },
         DownloadStep::PhaseEAwaitCancel => {
             let Some(id) = test.phase_e_id else {
                 step_to!(DownloadStep::Done);
@@ -3695,7 +3695,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                         resume_data.len()
                     );
                     step_to!(DownloadStep::PhaseEResume);
-                }
+                },
                 Some(None) => {
                     // Server claims to support Range but WebKit
                     // didn't capture resume bytes — treat as a
@@ -3706,7 +3706,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                         "demo-mac: download-test: phase E: DownloadCancelled but resume_data was None (WebKit declined to capture); skipping resume sub-phase"
                     );
                     step_to!(DownloadStep::Done);
-                }
+                },
                 None => {
                     if elapsed > Duration::from_secs(10) {
                         test.failures.push(format!(
@@ -3715,9 +3715,9 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                         ));
                         step_to!(DownloadStep::Done);
                     }
-                }
+                },
             }
-        }
+        },
         DownloadStep::PhaseEResume => {
             let Some(id) = test.phase_e_id else {
                 step_to!(DownloadStep::Done);
@@ -3730,7 +3730,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                         .push("phase E: resume_data unavailable at PhaseEResume".into());
                     step_to!(DownloadStep::Done);
                     return;
-                }
+                },
             };
             // Find the destination_path from the original
             // DownloadStarted record so we can hand it to
@@ -3745,7 +3745,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     ));
                     step_to!(DownloadStep::Done);
                     return;
-                }
+                },
             };
             match state.producer.resume_download(&bytes, destination_path) {
                 Ok(resumed_id) => {
@@ -3754,15 +3754,15 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                         resumed_id.0
                     );
                     test.phase_e_resume_id = Some(resumed_id);
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!("phase E: resume_download: {e}"));
                     step_to!(DownloadStep::Done);
                     return;
-                }
+                },
             }
             step_to!(DownloadStep::PhaseEAwaitResume);
-        }
+        },
         DownloadStep::PhaseEAwaitResume => {
             // The producer's `resume_download` returned the
             // resumed ID synchronously, so we know exactly which
@@ -3780,7 +3780,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 ));
                 step_to!(DownloadStep::Done);
             }
-        }
+        },
         DownloadStep::PhaseEVerify => {
             let Some(id) = test.phase_e_resume_id else {
                 step_to!(DownloadStep::Done);
@@ -3802,7 +3802,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                     ));
                     step_to!(DownloadStep::Done);
                     return;
-                }
+                },
             };
             match std::fs::read(&path) {
                 Ok(actual) => {
@@ -3819,16 +3819,16 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                             actual.len()
                         );
                     }
-                }
+                },
                 Err(e) => {
                     test.failures.push(format!(
                         "phase E: couldn't read resumed file {}: {e}",
                         path.display()
                     ));
-                }
+                },
             }
             step_to!(DownloadStep::Done);
-        }
+        },
         DownloadStep::Done => {
             if test.failures.is_empty() {
                 println!("demo-mac: download-test: PASS — item 8 download pipeline verified");
@@ -3864,7 +3864,7 @@ fn advance_download_test(state: &mut AppState, event_loop: &ActiveEventLoop) {
                 }
                 std::process::exit(1);
             }
-        }
+        },
     }
 }
 

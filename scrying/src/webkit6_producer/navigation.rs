@@ -47,7 +47,7 @@ pub(crate) fn install_load_signals(webview: &WebView, state: &Rc<RefCell<NavStat
             LoadEvent::Committed => {
                 st.committed_current_document = true;
                 st.committed_uri = Some(url.clone());
-                st.events.push_back(NavigationEvent::SourceChanged { url });
+                st.events.push_back(NavigationEvent::AddressChanged { url });
             },
             LoadEvent::Finished => {
                 st.finished = true;

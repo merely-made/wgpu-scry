@@ -95,7 +95,7 @@ mod tests {
         });
         download.navigation(DownloadProgress {
             id: ID,
-            bytes_written: 4,
+            bytes_received: 4,
             total_bytes_expected: Some(7),
         });
         page.navigation(AuthChallenged {
@@ -118,7 +118,7 @@ mod tests {
         download.navigation_pair(
             DownloadProgress {
                 id: ID,
-                bytes_written: 7,
+                bytes_received: 7,
                 total_bytes_expected: Some(7),
             },
             DownloadFinished {
@@ -152,7 +152,7 @@ mod tests {
             } if link == "https://example.test/file" => "menu",
             DownloadProgress {
                 id: ID,
-                bytes_written: 4,
+                bytes_received: 4,
                 ..
             } => "partial",
             AuthChallenged {
@@ -162,7 +162,7 @@ mod tests {
             AcceleratorKeyPressed { event } if event.virtual_key_code == 0x79 => "key",
             DownloadProgress {
                 id: ID,
-                bytes_written: 7,
+                bytes_received: 7,
                 ..
             } => "last",
             DownloadFinished {

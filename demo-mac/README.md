@@ -81,7 +81,7 @@ schedule and asserts deterministic effects:
 - **Item 1 — history controls**: registers a `scrying-test://` URL
   scheme, loads `scrying-test://history-1` then
   `scrying-test://history-2`, calls `go_back` and `go_forward`,
-  observes the round-trip via `SourceChanged` nav events.
+  observes the round-trip via `AddressChanged` nav events.
 - **Item 3 — settings**: calls `apply_settings(zoom=1.5,
   user_agent=…, javascript_enabled=true, devtools_enabled=false)`,
   asserts `Ok`.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 (unreleased)
+
+Two names change to match `welding`. Both are breaking: enum variants with
+fields, and fields themselves, cannot carry a deprecated alias.
+
+- `NavigationEvent::SourceChanged` is now `NavigationEvent::AddressChanged`.
+- `NavigationEvent::DownloadProgress.bytes_written` is now `bytes_received`.
+
 ## 0.8.1 (unreleased)
 
 - crates.io keywords and categories. Metadata only; no API or behaviour

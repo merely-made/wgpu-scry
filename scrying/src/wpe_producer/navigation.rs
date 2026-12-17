@@ -50,7 +50,7 @@ impl NavState {
             },
             WEBKIT_LOAD_COMMITTED => {
                 self.committed_uri = Some(uri.clone());
-                Some(NavigationEvent::SourceChanged { url: uri })
+                Some(NavigationEvent::AddressChanged { url: uri })
             },
             WEBKIT_LOAD_FINISHED => {
                 self.finished = true;
@@ -176,7 +176,7 @@ mod tests {
         let st = s.borrow();
         assert_eq!(st.committed_uri.as_deref(), Some("https://y"));
         assert!(matches!(st.events.front(),
-            Some(NavigationEvent::SourceChanged { url }) if url == "https://y"));
+            Some(NavigationEvent::AddressChanged { url }) if url == "https://y"));
     }
 
     #[test]
@@ -245,11 +245,11 @@ mod tests {
 
         assert!(matches!(
             state.borrow_mut().events.pop_front(),
-            Some(NavigationEvent::SourceChanged { url }) if url == "https://ordered.test"
+            Some(NavigationEvent::AddressChanged { url }) if url == "https://ordered.test"
         ));
         assert!(matches!(
             ordered.borrow_mut().pop_front(),
-            Some(WebSurfaceEvent::Navigation(NavigationEvent::SourceChanged { url }))
+            Some(WebSurfaceEvent::Navigation(NavigationEvent::AddressChanged { url }))
                 if url == "https://ordered.test"
         ));
     }

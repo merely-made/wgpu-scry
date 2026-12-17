@@ -86,7 +86,7 @@ pub(crate) fn drain_composition_events(state: &mut AppState) {
                 cancel_text_input_state(state, "navigation starting");
                 println!("[nav] starting -> {url}");
             },
-            scrying::NavigationEvent::SourceChanged { url } => {
+            scrying::NavigationEvent::AddressChanged { url } => {
                 println!("[nav] source changed -> {url}");
             },
             scrying::NavigationEvent::Completed { url, success } => {

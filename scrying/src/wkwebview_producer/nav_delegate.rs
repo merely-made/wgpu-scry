@@ -117,7 +117,7 @@ define_class!(
         fn did_commit(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             let url = webview_url_string(web_view);
             if let Ok(mut state) = self.ivars().state.lock() {
-                state.push_navigation_event(NavigationEvent::SourceChanged { url });
+                state.push_navigation_event(NavigationEvent::AddressChanged { url });
             }
         }
 
@@ -293,7 +293,7 @@ define_class!(
                     let auth_method = ps.authenticationMethod().to_string();
                     let realm = ps.realm().map(|r| r.to_string()).unwrap_or_default();
                     (host, auth_method, realm)
-                }
+                },
                 None => (String::new(), String::new(), String::new()),
             };
             if let Ok(mut state) = self.ivars().state.lock() {
@@ -330,19 +330,19 @@ define_class!(
                         NSURLSessionAuthChallengeDisposition::PerformDefaultHandling,
                         std::ptr::null_mut(),
                     ));
-                }
+                },
                 Some(AuthDisposition::Cancel) => {
                     completion_handler.call((
                         NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge,
                         std::ptr::null_mut(),
                     ));
-                }
+                },
                 Some(AuthDisposition::RejectProtectionSpace) => {
                     completion_handler.call((
                         NSURLSessionAuthChallengeDisposition::RejectProtectionSpace,
                         std::ptr::null_mut(),
                     ));
-                }
+                },
                 Some(AuthDisposition::UseCredential { username, password }) => {
                     let user_ns = NSString::from_str(&username);
                     let pass_ns = NSString::from_str(&password);
@@ -356,7 +356,7 @@ define_class!(
                         NSURLSessionAuthChallengeDisposition::UseCredential,
                         Retained::as_ptr(&credential) as *mut _,
                     ));
-                }
+                },
             }
         }
     }

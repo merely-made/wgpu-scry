@@ -15,6 +15,12 @@ stability gate for every backend.
 
 - **D1. Windows event delivery (Mark, 2026-12-12).** “Fix the shared queue in wgpu-scry and test that both readers see each event once, in order.” This refines the ordered event contract. Turnstone's configured download directory and transfer projection are host policy; see `turnstone/design_docs/2026-11-02_user_agent_taxonomy_plan.md`, D12 and D15.
   Links: area browser events · summary one Windows callback FIFO for ordered and compatibility readers
+- **D2. Two names move to Weld's (Mark, 2026-12-16).** New. Mark accepted
+  `NavigationEvent::AddressChanged` for `SourceChanged` and
+  `DownloadProgress.bytes_received` for `bytes_written`, in the next breaking
+  release. Every other shared name follows Scry; see
+  `wgpu-weld/design_docs/2026-11-01_producer_gates_plan.md`, D7.
+  Links: area public API · summary AddressChanged and bytes_received replace SourceChanged and bytes_written in the next breaking release
 
 ## Phases and done-conditions
 

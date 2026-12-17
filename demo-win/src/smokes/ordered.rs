@@ -85,8 +85,8 @@ pub(crate) fn validate(producer: &mut Producer, folder: &Path) -> Result<()> {
                 ..
             }) if destination_path == &path && active.is_none() => active = Some(id),
             E::Navigation(N::DownloadProgress {
-                id, bytes_written, ..
-            }) if Some(id) == active => bytes = Some(bytes_written),
+                id, bytes_received, ..
+            }) if Some(id) == active => bytes = Some(bytes_received),
             E::Navigation(N::DownloadFinished {
                 id,
                 ref destination_path,

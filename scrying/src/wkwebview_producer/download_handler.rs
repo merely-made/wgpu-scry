@@ -79,8 +79,8 @@ pub(super) struct DownloadEntry {
     /// faithfully — pre-fix the field used `last_progress_bytes`
     /// as a stand-in, which gave wrong numbers for throttled
     /// downloads (the final on-disk byte count exceeded the
-    /// last-throttled `bytes_written`, so consumers saw
-    /// `bytes_written > total_bytes_expected`).
+    /// last-throttled `bytes_received`, so consumers saw
+    /// `bytes_received > total_bytes_expected`).
     pub(super) total_bytes_expected: Option<u64>,
     /// Strong ref so `cancel_download(id)` can call
     /// `WKDownload::cancel(_:)` later. WebKit also holds an
@@ -237,7 +237,7 @@ define_class!(
                     // destination) can route to `DownloadCancelled`.
                     // Use an empty placeholder path.
                     (PathBuf::new(), true)
-                }
+                },
                 None => (unique_destination(&ivars.download_dir, &suggested), false),
             };
 
@@ -314,7 +314,7 @@ define_class!(
         ) {
             let ivars = self.ivars();
             let pointer_key = download as *const WKDownload as usize;
-            let bytes_written = total_bytes_written.max(0) as u64;
+            let bytes_received = total_bytes_written.max(0) as u64;
             let total_bytes_expected = if total_bytes_expected < 0 {
                 None
             } else {
@@ -334,19 +334,19 @@ define_class!(
                 };
                 let now = Instant::now();
                 let elapsed = now.duration_since(entry.last_progress_emit);
-                let delta = bytes_written.saturating_sub(entry.last_progress_bytes);
+                let delta = bytes_received.saturating_sub(entry.last_progress_bytes);
                 if elapsed < PROGRESS_MIN_INTERVAL && delta < PROGRESS_MIN_BYTES {
                     return;
                 }
                 entry.last_progress_emit = now;
-                entry.last_progress_bytes = bytes_written;
+                entry.last_progress_bytes = bytes_received;
                 id
             };
 
             if let Ok(mut state) = ivars.state.lock() {
                 state.push_navigation_event(NavigationEvent::DownloadProgress {
                     id,
-                    bytes_written,
+                    bytes_received,
                     total_bytes_expected,
                 });
             }
@@ -368,10 +368,10 @@ define_class!(
             if let Ok(meta) = std::fs::metadata(&destination_path)
                 && let Ok(mut state) = ivars.state.lock()
             {
-                let bytes_written = meta.len();
+                let bytes_received = meta.len();
                 state.push_navigation_event(NavigationEvent::DownloadProgress {
                     id,
-                    bytes_written,
+                    bytes_received,
                     total_bytes_expected: total_bytes,
                 });
             }
@@ -467,7 +467,7 @@ define_class!(
                     let auth_method = ps.authenticationMethod().to_string();
                     let realm = ps.realm().map(|r| r.to_string()).unwrap_or_default();
                     (host, auth_method, realm)
-                }
+                },
                 None => (String::new(), String::new(), String::new()),
             };
 
@@ -518,19 +518,19 @@ define_class!(
                         NSURLSessionAuthChallengeDisposition::PerformDefaultHandling,
                         std::ptr::null_mut(),
                     ));
-                }
+                },
                 Some(AuthDisposition::Cancel) => {
                     completion_handler.call((
                         NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge,
                         std::ptr::null_mut(),
                     ));
-                }
+                },
                 Some(AuthDisposition::RejectProtectionSpace) => {
                     completion_handler.call((
                         NSURLSessionAuthChallengeDisposition::RejectProtectionSpace,
                         std::ptr::null_mut(),
                     ));
-                }
+                },
                 Some(AuthDisposition::UseCredential { username, password }) => {
                     let user_ns = NSString::from_str(&username);
                     let pass_ns = NSString::from_str(&password);
@@ -544,7 +544,7 @@ define_class!(
                         NSURLSessionAuthChallengeDisposition::UseCredential,
                         Retained::as_ptr(&credential) as *mut _,
                     ));
-                }
+                },
             }
         }
     }

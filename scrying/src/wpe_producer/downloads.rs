@@ -117,10 +117,10 @@ fn on_download_started(
 
     // Per-download progress throttle + cumulative-bytes counter.
     let last_progress = Cell::new(Instant::now() - Duration::from_secs(1));
-    let bytes_written = Cell::new(0u64);
+    let bytes_received = Cell::new(0u64);
     let progress_state = state.clone();
     download.connect_received_data(move |_download, n| {
-        bytes_written.set(bytes_written.get().saturating_add(n));
+        bytes_received.set(bytes_received.get().saturating_add(n));
         let now = Instant::now();
         if now.duration_since(last_progress.get()) >= Duration::from_millis(100) {
             last_progress.set(now);
@@ -129,7 +129,7 @@ fn on_download_started(
                 .events
                 .push_back(NavigationEvent::DownloadProgress {
                     id,
-                    bytes_written: bytes_written.get(),
+                    bytes_received: bytes_received.get(),
                     total_bytes_expected,
                 });
         }

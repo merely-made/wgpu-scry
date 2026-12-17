@@ -182,7 +182,7 @@ Constructing a headless `WPEDisplay` + `WebKitWebView` initializes
 process-global WebKit state. Older runs had observed failures when creating
 multiple displays. The 2026-12-05 native probe constructed two
 `WpeProducer`s in one process, navigated each to a distinct data page, observed
-separate Starting/SourceChanged/Completed event sequences, and received a
+separate Starting/AddressChanged/Completed event sequences, and received a
 1024×768 DMABUF from each. It exited cleanly. Pixel comparison, repeated
 construct/drop cycles, and more than two concurrent producers were not tested.
 

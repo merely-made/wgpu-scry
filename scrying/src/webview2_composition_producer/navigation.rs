@@ -456,7 +456,7 @@ pub(super) fn register_persistent_handlers(
         } else {
             String::new()
         };
-        queue.navigation(NavigationEvent::SourceChanged { url });
+        queue.navigation(NavigationEvent::AddressChanged { url });
         Ok(())
     }));
     let mut source_changed_token = 0i64;

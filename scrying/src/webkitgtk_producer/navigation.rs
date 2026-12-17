@@ -56,21 +56,21 @@ pub(crate) fn install_load_signals(webview: &WebView, state: &Rc<RefCell<NavStat
                 st.finished = false;
                 st.failed = None;
                 st.events.push_back(NavigationEvent::Starting { url });
-            }
+            },
             LoadEvent::Committed => {
                 st.committed_uri = Some(url.clone());
-                st.events.push_back(NavigationEvent::SourceChanged { url });
-            }
+                st.events.push_back(NavigationEvent::AddressChanged { url });
+            },
             LoadEvent::Finished => {
                 st.finished = true;
                 st.events
                     .push_back(NavigationEvent::Completed { url, success: true });
-            }
+            },
             // LoadEvent::Redirected fires between Started and
             // Committed — useful for analytics but the producer's
             // public NavigationEvent surface doesn't have a
             // dedicated variant for it, so skip.
-            _ => {}
+            _ => {},
         }
     });
     let s = state.clone();

@@ -877,7 +877,7 @@ pub enum NavigationEvent {
     Starting { url: String },
     /// The committed source URL has changed (covers same-document
     /// navigations and history pushState/replaceState).
-    SourceChanged { url: String },
+    AddressChanged { url: String },
     /// Navigation finished. `success` reflects whether the load completed
     /// without a top-level error; sub-resource failures do not affect it.
     Completed { url: String, success: bool },
@@ -938,11 +938,11 @@ pub enum NavigationEvent {
         total_bytes_expected: Option<u64>,
     },
     /// Throttled progress notification. Emitted at most ~10 Hz per
-    /// download, plus a final emit at completion. `bytes_written` is
+    /// download, plus a final emit at completion. `bytes_received` is
     /// the cumulative count of bytes written to disk.
     DownloadProgress {
         id: DownloadId,
-        bytes_written: u64,
+        bytes_received: u64,
         total_bytes_expected: Option<u64>,
     },
     /// A download completed. `error` is `Some` on failure (the file
