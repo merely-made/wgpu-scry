@@ -63,7 +63,7 @@ wgpu 30, and requires at least wgpu 30.0.2 on that row.
   trait or reachable through downstream adapters. Per-backend caveats live in
   [`docs/parity-matrix.md`](docs/parity-matrix.md).
 - DX12, Metal, and Vulkan/DMABUF imports delegate to published `grafting`
-  (requirement `0.6.2`); Scry keeps
+  (requirement `0.7.0`); Scry keeps
   webview and sync policy.
 - Private Windows/macOS/Linux fleet CI runs `python3 scripts/ci.py` on trusted
   `main`; it is separate from headed platform qualification and does not use
