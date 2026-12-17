@@ -19,7 +19,7 @@ stability gate for every backend.
   `NavigationEvent::AddressChanged` for `SourceChanged` and
   `DownloadProgress.bytes_received` for `bytes_written`, in the next breaking
   release. Every other shared name follows Scry; see
-  `wgpu-weld/design_docs/2026-11-01_producer_gates_plan.md`, D7.
+  `wgpu-weld/design_docs/2026-11-01_producer_gates_plan.md`, D8.
   Links: area public API · summary AddressChanged and bytes_received replace SourceChanged and bytes_written in the next breaking release
 
 ## Phases and done-conditions
