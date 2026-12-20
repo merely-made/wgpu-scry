@@ -205,7 +205,6 @@ holders = [
   { holds = "2.0.119", holder = "arg_enum_proc_macro 0.3.4", class = "latest" },
   { holds = "2.0.119", holder = "equator-macro 0.4.2", class = "drops it", newer = "0.6.0" },
   { holds = "2.0.119", holder = "interpolate_name 0.2.4", class = "latest" },
-  { holds = "2.0.119", holder = "jni-macros 0.22.4", class = "latest" },
   { holds = "2.0.119", holder = "jni-sys-macros 0.4.1", class = "latest" },
   { holds = "2.0.119", holder = "multiversion-macros 0.8.1", class = "drops it", newer = "0.9.2" },
   { holds = "2.0.119", holder = "num-derive 0.4.2", class = "drops it", newer = "0.5.1" },
@@ -246,10 +245,10 @@ holders = [
 
 [[duplicate]]
 crate = "windows-link"
-copies = ["0.101.0 from crates.io", "0.2.1 from crates.io"]
+copies = ["0.100.0 from crates.io", "0.101.0 from crates.io", "0.2.1 from crates.io"]
 holders = [
+  { holds = "0.100.0", holder = "jni 0.22.5", class = "latest" },
   { holds = "0.2.1", holder = "gethostname 1.1.0", class = "latest" },
-  { holds = "0.2.1", holder = "jni 0.22.4", class = "latest" },
   { holds = "0.2.1", holder = "libloading 0.8.9", class = "still needs it", newer = "0.9.1" },
   { holds = "0.2.1", holder = "parking_lot_core 0.9.12", class = "still needs it", newer = "0.10.0" },
   { holds = "0.2.1", holder = "windows-core 0.62.2", class = "drops it", newer = "0.101.0" },
@@ -271,5 +270,4 @@ holders = [
   { holds = "0.61.2", holder = "gio-sys 0.22.11", class = "latest" },
   { holds = "0.61.2", holder = "home 0.5.12", class = "latest" },
   { holds = "0.61.2", holder = "rustix 1.1.6", class = "latest" },
-  { holds = "0.61.2", holder = "winapi-util 0.1.11", class = "latest" },
 ]
