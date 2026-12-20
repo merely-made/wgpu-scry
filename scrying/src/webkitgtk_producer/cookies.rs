@@ -1,21 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Cookie store API — host-driven get / set / delete via the
-//! `WebsiteDataManager::cookie_manager`.
-//!
-//! WebKitGTK 4.1's `webkit_cookie_manager_get_cookies` reads
-//! per-URI rather than enumerating the whole store. The producer
-//! exposes a per-URI fetch (`request_cookies_for_url`) plus
-//! `set_cookie` / `delete_cookie`. Hosts that want a full enumeration
-//! can iterate known origins. A future
-//! `webkit_cookie_manager_get_all_cookies` upgrade (WebKitGTK 2.42+)
-//! would offer enumeration directly — gated behind a newer feature
-//! flag when we move the binding pin.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -35,11 +17,6 @@ impl WebKitGtkProducer {
         })
     }
 
-    /// Fetch all cookies the store currently has for `url`, blocking
-    /// until the async fetch completes (or `frame_timeout` elapses).
-    /// Mirrors the macOS producer's `request_all_cookies` shape;
-    /// WebKitGTK 4.1's underlying API is per-URI rather than
-    /// store-wide.
     pub fn request_cookies_for_url(&self, url: &str) -> Result<Vec<Cookie>, WebSurfaceError> {
         let manager = self.cookie_manager()?;
         let result: Rc<RefCell<Option<Result<Vec<Cookie>, String>>>> = Rc::new(RefCell::new(None));
@@ -59,8 +36,6 @@ impl WebKitGtkProducer {
         res.map_err(|e| WebSurfaceError::Platform(format!("cookie get failed: {e}")))
     }
 
-    /// Add a cookie to the store, blocking until the async add
-    /// completes.
     pub fn set_cookie(&self, cookie: &Cookie) -> Result<(), WebSurfaceError> {
         if cookie.same_site.is_some() {
             return Err(WebSurfaceError::Unsupported(
@@ -72,9 +47,6 @@ impl WebKitGtkProducer {
                 "WebKitGTK cookie manager path does not expose Partitioned cookie setters in scrying yet",
             ));
         }
-        // soup3's auto-generated bindings take `&mut Cookie` even for
-        // operations that don't mutate semantically — getters too.
-        // Materialize a local mutable cookie for the call.
         let mut soup_cookie = scry_to_soup(cookie);
         let manager = self.cookie_manager()?;
         let done: Rc<RefCell<Option<Result<(), String>>>> = Rc::new(RefCell::new(None));
@@ -96,9 +68,6 @@ impl WebKitGtkProducer {
             .map_err(|e| WebSurfaceError::Platform(format!("cookie add failed: {e}")))
     }
 
-    /// Delete a cookie from the store, blocking until the async
-    /// delete completes. The cookie's `name`, `domain`, `path` are
-    /// used to identify the entry; other fields are ignored.
     pub fn delete_cookie(&self, cookie: &Cookie) -> Result<(), WebSurfaceError> {
         let mut soup_cookie = scry_to_soup(cookie);
         let manager = self.cookie_manager()?;
@@ -137,8 +106,6 @@ fn soup_to_scry(mut sc: SoupCookie) -> Cookie {
 }
 
 fn scry_to_soup(c: &Cookie) -> SoupCookie {
-    // libsoup's `Cookie::new` takes `max_age` in seconds (`-1` =
-    // session cookie). Convert from absolute Unix timestamp.
     let max_age = match c.expires_at {
         Some(ts) => {
             let now = SystemTime::now()
@@ -146,9 +113,6 @@ fn scry_to_soup(c: &Cookie) -> SoupCookie {
                 .map(|d| d.as_secs() as f64)
                 .unwrap_or(0.0);
             let seconds = (ts - now).max(0.0) as i32;
-            // libsoup treats `0` as "expire immediately"; clamp so a
-            // cookie that expired in the past isn't silently accepted
-            // as a session cookie.
             seconds.max(1)
         }
         None => -1,

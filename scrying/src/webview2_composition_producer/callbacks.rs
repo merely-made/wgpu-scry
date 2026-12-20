@@ -1,13 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Windows callback ordering is established once, at enqueue time. The
-//! compatibility pollers project the old per-kind FIFOs out of that same
-//! storage. A callback cannot be visible to just one reader by mistake.
-
 use super::*;
 
 #[derive(Clone, Default)]
@@ -28,8 +18,6 @@ impl Callbacks {
         self.push(WebSurfaceEvent::Navigation(event));
     }
 
-    /// Keep related events from the same callback adjacent, e.g. a
-    /// download's last progress report followed by its terminal result.
     pub(super) fn navigation_pair(&self, first: NavigationEvent, second: NavigationEvent) {
         let mut events = self.lock();
         events.push_back(WebSurfaceEvent::Navigation(first));
@@ -70,8 +58,6 @@ mod tests {
 
     const ID: DownloadId = DownloadId(37);
 
-    // Use a fresh instance for each polling API. A producer has one
-    // consumer, even though both views can read the same event kinds.
     fn dispatch() -> Callbacks {
         let events = Callbacks::default();
         let download = events.clone();

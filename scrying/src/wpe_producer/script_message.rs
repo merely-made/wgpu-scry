@@ -1,26 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! JS messaging bridge for the WPE producer.
-//!
-//! Port of `webkitgtk_producer/script_message.rs`. Foundation for
-//! IME observability (4c.5.e) and any future page↔host message
-//! protocol. The page side uses the `window.chrome.webview` shim
-//! we inject (`postMessage`/`addEventListener('message',...)`),
-//! mirroring the Windows + macOS producers' conventions; the host
-//! side drains via `poll_web_message` (trait method) or pumps via
-//! `wait_for_web_message` (inherent — both land in Task 4 of this
-//! plan).
-//!
-//! Task 2 of the 4c.5.a plan: this file ships `SCRY_HANDLER_NAME`,
-//! the `CHROME_WEBVIEW_SHIM` JS, `escape_for_js`, and a stub
-//! `install()` that registers the handler + adds the shim but
-//! does NOT wire the signal closure yet (Task 3 does that, where
-//! the empirical JSCValue→String extraction lives).
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -28,15 +5,8 @@ use std::rc::Rc;
 use super::producer::{WebSurfaceEventQueue, WpeProducer};
 use crate::{WebRequestId, WebSurfaceError, WebSurfaceEvent};
 
-/// Handler name registered with `register_script_message_handler` and
-/// used on the page side as
-/// `window.webkit.messageHandlers.scry.postMessage(...)`.
 pub(super) const SCRY_HANDLER_NAME: &str = "scry";
 
-/// `window.chrome.webview` JS shim — mirrors the Windows + macOS
-/// producers' `chrome.webview.postMessage` / `addEventListener('message',
-/// cb)` surface so page code is portable across all three. Verbatim
-/// copy from the GTK precedent.
 pub(super) const CHROME_WEBVIEW_SHIM: &str = r#"
 (function() {
     if (window.chrome && window.chrome.webview && window.chrome.webview.__scryInstalled) {
@@ -64,10 +34,6 @@ pub(super) const CHROME_WEBVIEW_SHIM: &str = r#"
 })();
 "#;
 
-/// Escape a string for embedding inside a double-quoted JS literal.
-/// Same escape rules as JSON strings — sufficient for the
-/// `__scryDispatch(...)` payload `post_web_message` builds. Verbatim
-/// from the GTK precedent.
 pub(super) fn escape_for_js(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -91,9 +57,6 @@ pub(super) fn escape_for_js(s: &str) -> String {
     out
 }
 
-/// Keep the legacy message poller and the authoritative event stream in
-/// lockstep at the callback boundary. The ordered queue is the source of
-/// truth for new callers; the legacy queue remains a compatibility mirror.
 fn enqueue_page_message(
     legacy: &Rc<RefCell<VecDeque<String>>>,
     ordered: &WebSurfaceEventQueue,
@@ -105,16 +68,11 @@ fn enqueue_page_message(
         .push_back(WebSurfaceEvent::WebMessage(message));
 }
 
-/// Evaluate `script` and queue its JSON-shaped result as a `ScriptCompleted`
-/// event. The async operation keeps the WebView alive until it completes.
 pub(super) fn request_script_result(
     producer: &WpeProducer,
     id: WebRequestId,
     script: &str,
 ) -> Result<(), WebSurfaceError> {
-    // Normalize to WebView2's JSON-shaped result. Returning the string
-    // produced by JSON.stringify also avoids backend-specific JSCValue
-    // coercion for strings, objects, and undefined.
     let script = format!(
         "(() => {{ const value = (0, eval)({}); const json = JSON.stringify(value); return json === undefined ? 'null' : json; }})()",
         escape_for_js(script)
@@ -129,9 +87,6 @@ pub(super) fn request_script_result(
         move |result| {
             let completion = match result {
                 Err(error) => Err(error.message().to_owned()),
-                // WebKit returns a value even when the script threw. Check its
-                // context's exception first so a thrown error stays an error
-                // rather than its display text passing as a successful result.
                 Ok(value) => match value.context().and_then(|context| context.exception()) {
                     Some(exception) => Err(exception
                         .message()
@@ -151,17 +106,6 @@ pub(super) fn request_script_result(
     Ok(())
 }
 
-/// Register the `scry` script-message handler on the WebView's
-/// auto-created `WebKitUserContentManager`, wire the signal closure that
-/// drains incoming page messages into `queue`, and inject the
-/// `chrome.webview` shim.
-///
-/// Connect ordering matters: per the WebKit doc on
-/// `register_script_message_handler`, "to avoid race conditions between
-/// registering the handler name, and starting to receive the signals,
-/// it is recommended to connect to the signal *before* registering the
-/// handler name". We follow that order here.
-///
 pub(super) fn install(
     webview: &wpe_webkit::WebView,
     queue: Rc<RefCell<VecDeque<String>>>,
@@ -173,21 +117,16 @@ pub(super) fn install(
         .user_content_manager()
         .expect("WebKitWebView auto-creates a default UserContentManager");
 
-    // 1. Connect first (per WebKit doc race-condition guidance). The shim's
-    //    `postMessage(String(msg))` always sends a JS string.
     ucm.connect_script_message_received(Some(SCRY_HANDLER_NAME), move |_ucm, value| {
         enqueue_page_message(&queue, &ordered_events, value.to_str().into());
     });
 
-    // 2. Register the "scry" handler in the default world. WebKit starts
-    //    emitting the signal after this returns.
     let registered = ucm.register_script_message_handler(SCRY_HANDLER_NAME, None);
     debug_assert!(
         registered,
         "scry handler name collision on a freshly-created UCM is impossible",
     );
 
-    // 3. Inject the chrome.webview shim at document-start, in all frames.
     ucm.add_script(&UserScript::new(
         CHROME_WEBVIEW_SHIM,
         UserContentInjectedFrames::AllFrames,
@@ -218,7 +157,6 @@ mod tests {
 
     #[test]
     fn escape_control_byte() {
-        // \x01 is a control byte below 0x20 — must hex-escape.
         assert_eq!(escape_for_js("\x01"), "\"\\u0001\"");
     }
 

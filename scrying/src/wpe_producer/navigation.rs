@@ -1,15 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Navigation: `load_uri` / `load_html` with main-loop-pumped completion
-//! waits. Direct port of `webkitgtk_producer/navigation.rs` — same
-//! `WebKitLoadEvent` enum + `load-changed`/`load-failed` signals on the
-//! WebKitWebView. Single-threaded model A: state is `Rc<RefCell<NavState>>`
-//! mutated from glib signal closures on the construction thread.
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -19,12 +7,7 @@ use crate::{NavigationEvent, WebSurfaceError, WebSurfaceEvent};
 
 use super::producer::WebSurfaceEventQueue;
 
-/// `WebKitLoadEvent` from `/usr/include/wpe-webkit-2.0/wpe/WebKitWebView.h`
-/// (the int values land in the glib closure as `i32`).
 pub(super) const WEBKIT_LOAD_STARTED: i32 = 0;
-/// Redirected fires between Started and Committed; scrying doesn't surface
-/// a NavigationEvent for it, but the constant is exercised by a unit test
-/// asserting the no-op match arm. Kept named for parity with the C header.
 #[allow(dead_code)]
 pub(super) const WEBKIT_LOAD_REDIRECTED: i32 = 1;
 pub(super) const WEBKIT_LOAD_COMMITTED: i32 = 2;
@@ -39,8 +22,6 @@ pub(super) struct NavState {
 }
 
 impl NavState {
-    /// Apply a `load-changed` event. `uri` is the WebKitWebView's current URI
-    /// at the time the signal fired (may be empty for inline HTML).
     pub fn on_load_changed(&mut self, event: i32, uri: String) -> Option<NavigationEvent> {
         let navigation_event = match event {
             WEBKIT_LOAD_STARTED => {
@@ -59,8 +40,6 @@ impl NavState {
                     success: true,
                 })
             },
-            // Redirected fires between Started and Committed — no scrying
-            // variant for it, so skip (matches GTK).
             _ => None,
         };
         if let Some(event) = navigation_event.as_ref() {
@@ -69,10 +48,8 @@ impl NavState {
         navigation_event
     }
 
-    /// Apply a `load-failed` event. `error` is the GError message.
     pub fn on_load_failed(&mut self, uri: String, error: String) -> NavigationEvent {
         self.failed = Some(error);
-        // Unblock waiters; trait-level navigate methods inspect `failed`.
         self.finished = true;
         let event = NavigationEvent::Completed {
             url: uri,
@@ -83,8 +60,6 @@ impl NavState {
     }
 }
 
-/// Clear pre-load state before a fresh load. Leaves `events` intact — they're
-/// drained by `poll_navigation_event` on the producer's own schedule.
 pub(super) fn arm_navigation(state: &Rc<RefCell<NavState>>) {
     let mut s = state.borrow_mut();
     s.finished = false;
@@ -92,9 +67,6 @@ pub(super) fn arm_navigation(state: &Rc<RefCell<NavState>>) {
     s.committed_uri = None;
 }
 
-/// Connect `load-changed` and `load-failed` on the given WebKitWebView,
-/// routing into `state`. The closures run on the producer's main context
-/// thread and capture only `Rc<RefCell<NavState>>` clones.
 pub(super) fn install_load_signals(
     webview: &wpe_webkit::WebView,
     state: &Rc<RefCell<NavState>>,
@@ -121,13 +93,10 @@ pub(super) fn install_load_signals(
         ordered_events
             .borrow_mut()
             .push_back(WebSurfaceEvent::Navigation(event));
-        // FALSE lets WebKit show its default error page.
         false
     });
 }
 
-/// Pump the producer's `MainContext` until `state.finished`, returning an
-/// error wrapping `state.failed` if the load failed.
 pub(super) fn wait_for_load(
     ctx: &glib::MainContext,
     state: &Rc<RefCell<NavState>>,

@@ -1,16 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! `WKWebView.takeSnapshotWithConfiguration:` wrappers — both the
-//! non-blocking pair ([`super::WkWebViewProducer::request_snapshot`] /
-//! [`super::WkWebViewProducer::poll_snapshot`]) and the blocking
-//! [`super::WkWebViewProducer::capture_cpu_snapshot`] convenience.
-//! Decoding TIFF → RGBA happens here too so callers don't have to
-//! pull `image` directly.
-
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -27,19 +14,6 @@ use super::helpers::pump_until;
 use super::producer::{PendingSnapshot, WkWebViewProducer};
 
 impl WkWebViewProducer {
-    /// Non-blocking variant of [`Self::capture_cpu_snapshot`].
-    ///
-    /// Kicks off `takeSnapshotWithConfiguration:completionHandler:`
-    /// and returns immediately. The result is buffered in a
-    /// most-recent slot drained via [`Self::poll_snapshot`]. Pair
-    /// this with [`Self::poll_snapshot`] from a host event-loop
-    /// callback (e.g. winit's `window_event` / `about_to_wait`) so
-    /// the host can drive snapshot capture without blocking on the
-    /// main run loop.
-    ///
-    /// Multiple calls in flight are allowed; only the most recent
-    /// completion is preserved (older completions overwrite each
-    /// other before the consumer polls).
     pub fn request_snapshot(&mut self) -> Result<(), WebSurfaceError> {
         let mtm = MainThreadMarker::new().ok_or_else(|| {
             WebSurfaceError::Platform("request_snapshot must be called on the main thread".into())
@@ -48,16 +22,8 @@ impl WkWebViewProducer {
         let slot = Arc::clone(&self.pending_snapshot);
         let block = RcBlock::new(move |image: *mut NSImage, err: *mut NSError| {
             let result = if !err.is_null() {
-                // SAFETY: WebKit passes this object non-null (checked above where it may be nil)
-                // and live for the duration of the completion block.
                 PendingSnapshot::Failed(unsafe { (*err).localizedDescription().to_string() })
             } else if let Some(non_null) = NonNull::new(image) {
-                // WKWebView invokes this completion on the main thread. Copy
-                // the image's TIFF data while the callback still owns its +0
-                // NSImage borrow, so the cross-thread result slot contains
-                // plain bytes rather than an AppKit object.
-                // SAFETY: WebKit passes this object non-null (checked above where it may be nil)
-                // and live for the duration of the completion block.
                 let image = unsafe { non_null.as_ref() };
                 match image.TIFFRepresentation() {
                     Some(data) => PendingSnapshot::Tiff(data.to_vec()),
@@ -73,11 +39,7 @@ impl WkWebViewProducer {
             }
         });
 
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         let snapshot_config = unsafe { WKSnapshotConfiguration::new(mtm) };
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview()
                 .takeSnapshotWithConfiguration_completionHandler(Some(&snapshot_config), &block);
@@ -85,13 +47,6 @@ impl WkWebViewProducer {
         Ok(())
     }
 
-    /// Drain the most recently completed [`Self::request_snapshot`]
-    /// result. Returns `None` until a snapshot is ready,
-    /// `Some(Ok(WebSurfaceFrame::CpuRgba {..}))` once decoded, or
-    /// `Some(Err(...))` on snapshot or decode failure.
-    ///
-    /// Decoding is performed lazily here (not in the completion
-    /// handler) so the main-thread completion callback finishes fast.
     pub fn poll_snapshot(&mut self) -> Option<Result<WebSurfaceFrame, WebSurfaceError>> {
         let pending = self
             .pending_snapshot
@@ -123,25 +78,6 @@ impl WkWebViewProducer {
         })
     }
 
-    /// Acquire a content-pixel snapshot via
-    /// `WKWebView.takeSnapshotWithConfiguration:completionHandler:` and
-    /// decode it into an `image::RgbaImage`.
-    ///
-    /// Independent of [`Self::start_capture`] — works whether or not
-    /// the ScreenCaptureKit pipeline has been started, and does not
-    /// require the Screen Recording privacy permission. Useful for
-    /// thumbnails, layout-debug captures, and verifying the WebView is
-    /// actually rendering before standing up the SCK path.
-    ///
-    /// # ⚠️ Blocking — host-event-loop hazard
-    ///
-    /// Pumps the main `NSRunLoop` until the snapshot's completion
-    /// handler fires or `config.frame_timeout` elapses. **Do not
-    /// call from inside a host event-loop callback** (winit
-    /// `resumed` / `window_event`) — the pump re-enters the host's
-    /// dispatch and panics. Prefer the non-blocking
-    /// [`Self::request_snapshot`] / [`Self::poll_snapshot`] pair
-    /// from event-loop contexts.
     pub fn capture_cpu_snapshot(&mut self) -> Result<WebSurfaceFrame, WebSurfaceError> {
         let mtm = MainThreadMarker::new().ok_or_else(|| {
             WebSurfaceError::Platform(
@@ -153,11 +89,6 @@ impl WkWebViewProducer {
             image: Option<Retained<NSImage>>,
             error: Option<String>,
         }
-        // SAFETY: `Retained<NSImage>` is not auto-`Send`, but
-        // `WKWebView.takeSnapshot` documents that the completion
-        // handler runs on the main thread — same thread that
-        // observes the slot — so the cross-thread `Send` is satisfied
-        // trivially. The `unsafe impl` is for clippy's benefit.
         unsafe impl Send for SnapshotResult {}
 
         let timeout = self.config.frame_timeout;
@@ -169,13 +100,9 @@ impl WkWebViewProducer {
                 let result = if !err.is_null() {
                     SnapshotResult {
                         image: None,
-                        // SAFETY: WebKit passes this object non-null (checked above where it may be nil)
-                        // and live for the duration of the completion block.
                         error: Some(unsafe { (*err).localizedDescription().to_string() }),
                     }
                 } else if let Some(non_null) = NonNull::new(image) {
-                    // SAFETY: WebKit passes the snapshot at +0 and live for this block; it is
-                    // non-null here, and the retain adds an owned reference.
                     let retained = unsafe { Retained::retain(non_null.as_ptr()) };
                     SnapshotResult {
                         image: retained,
@@ -191,11 +118,7 @@ impl WkWebViewProducer {
                     *s = Some(result);
                 }
             });
-            // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-            // on the main thread; the arguments are live Objective-C objects.
             let snapshot_config = unsafe { WKSnapshotConfiguration::new(mtm) };
-            // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-            // on the main thread; the arguments are live Objective-C objects.
             unsafe {
                 self.webview()
                     .takeSnapshotWithConfiguration_completionHandler(

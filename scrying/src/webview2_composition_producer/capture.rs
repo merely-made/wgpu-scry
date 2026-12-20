@@ -1,17 +1,9 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 mod snapshot;
 
 impl WebView2CompositionProducer {
     pub fn capture_snapshot_png(&self) -> Result<Vec<u8>, WebSurfaceError> {
-        // SAFETY: a null HGLOBAL asks for a fresh stream-owned allocation; the returned
-        // IStream is an owned COM reference.
         let stream: IStream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
             .map_err(platform("CreateStreamOnHGlobal"))?;
         let (tx, rx) = mpsc::channel::<windows::core::Result<()>>();
@@ -21,8 +13,6 @@ impl WebView2CompositionProducer {
                 Ok(())
             },
         ));
-        // SAFETY: the WebView2 interfaces are owned by this producer, which is !Send, so
-        // this runs on the UI thread that created them; arguments are live locals.
         unsafe {
             self.webview
                 .CapturePreview(
@@ -67,14 +57,6 @@ impl WebView2CompositionProducer {
         }
     }
 
-    /// Keep a visual-bound WGC session through a composition-host move.
-    ///
-    /// `GraphicsCaptureItem::CreateFromVisual` captures `webview_visual`, not
-    /// its `DesktopWindowTarget` or parent HWND. Reparenting moves the same
-    /// visual tree to another target, so closing a pending session here loses
-    /// the first post-move callback before the externally driven redraw loop
-    /// can observe it. Frames already queued before the target handoff are
-    /// deliberately skipped; the next arrival is the post-move observation.
     pub(super) fn preserve_capture_after_visual_reparent(&mut self) {
         if let Some(state) = self.capture_state.as_mut() {
             state.mark_arrivals_observed();
@@ -111,8 +93,6 @@ impl WebView2CompositionProducer {
         self.webview_visual
             .SetSize(visual_size)
             .map_err(platform("webview_visual.SetSize"))?;
-        // SAFETY: the WebView2 interfaces are owned by this producer, which is !Send, so
-        // this runs on the UI thread that created them; arguments are live locals.
         unsafe {
             self.controller
                 .SetBounds(RECT {
@@ -143,26 +123,14 @@ impl WebView2CompositionProducer {
         }
     }
 
-    /// Color-space target emitted by the current Windows WebView2/WGC path.
-    ///
-    /// WebView2 composition capture is fixed to SDR sRGB in the public APIs
-    /// used here. P3 and HDR remain unsupported until WebView2 or WGC expose
-    /// a configurable color-space / pixel-format control for this path.
     pub fn capture_color_pipeline(&self) -> ColorPipeline {
         ColorPipeline::Srgb
     }
 
-    /// Texture format emitted by the current Windows WebView2/WGC path.
     pub fn capture_texture_format(&self) -> wgpu::TextureFormat {
         wgpu::TextureFormat::Bgra8Unorm
     }
 
-    /// Poll the WGC pool once without driving the host message loop.
-    ///
-    /// This is the redraw-path API for externally-driven loops such as winit:
-    /// `Ok(None)` means a frame has not arrived yet. Call
-    /// [`Self::acquire_frame_with_timeout`] only when the caller explicitly
-    /// owns a bounded wait for a first frame.
     pub fn try_acquire_frame(
         &mut self,
     ) -> Result<Option<WebView2CompositionFrame>, WebSurfaceError> {
@@ -178,11 +146,6 @@ impl WebView2CompositionProducer {
             let _ = self.nudge_content(FIRST_FRAME_NUDGE_LABEL);
         }
 
-        // `try_acquire_frame` runs from a host-owned event loop (usually
-        // winit's redraw path). Pumping messages here can re-enter that loop;
-        // the demo observed an intermittent hang on the initial acquire as a
-        // result. The bounded `acquire_frame_with_timeout` API owns its own
-        // pump for callers that explicitly need to wait for a first frame.
         let frame = {
             let state = self
                 .capture_state
@@ -200,11 +163,6 @@ impl WebView2CompositionProducer {
         }
     }
 
-    /// Wait for a frame while pumping this thread's Windows messages.
-    ///
-    /// Unlike [`Self::try_acquire_frame`], this is a bounded, caller-explicit
-    /// operation. It is suitable for setup and diagnostics, not a winit redraw
-    /// callback.
     pub fn acquire_frame_with_timeout(
         &mut self,
         timeout: Duration,
@@ -283,16 +241,9 @@ impl WebView2CompositionProducer {
             .map_err(platform(
                 "IDirect3DSurface cast to IDirect3DDxgiInterfaceAccess",
             ))?;
-        // SAFETY: `access` is a live Direct3D surface interface from the frame pool; the
-        // returned texture is an owned COM reference.
         let texture = unsafe { access.GetInterface::<ID3D11Texture2D>() }
             .map_err(platform("GetInterface<ID3D11Texture2D>"))?;
         self.generation = self.generation.saturating_add(1);
-        // Each host-visible frame gets its own destination texture. An
-        // explicit fence orders this D3D11 copy before the host's D3D12
-        // submission, but it cannot tell the producer when the host has
-        // finished sampling. Reusing a destination could therefore overwrite
-        // an imported texture still referenced by an in-flight host submit.
         self.resource_epoch = self.resource_epoch.saturating_add(1);
         let dest = self.capture_factory.create_shared_texture(
             captured_size,
@@ -412,8 +363,6 @@ impl WebView2CompositionProducer {
 }
 
 fn read_snapshot_stream(stream: &IStream) -> Result<Vec<u8>, WebSurfaceError> {
-    // SAFETY: `stream` was created on an HGLOBAL by CreateStreamOnHGlobal; the lock
-    // is held only while copying `size` bytes out and released after.
     unsafe {
         let hglobal = GetHGlobalFromStream(stream).map_err(platform("GetHGlobalFromStream"))?;
         let size = GlobalSize(hglobal);
@@ -453,11 +402,6 @@ impl CaptureState {
 
 const CAPTURE_POOL_BUFFERS: usize = 2;
 
-/// A readiness notification coalesces all arrivals since the previous poll.
-/// Drain at most the pool capacity so that a static page's final queued paint
-/// is not stranded behind that coalesced notification. Close superseded frames
-/// before converting the newest sample; arrivals during this bounded drain
-/// retain their notification for the next poll.
 fn newest_queued_capture_frame<T, E>(
     mut next: impl FnMut() -> Result<T, E>,
     mut close: impl FnMut(T),
@@ -510,7 +454,6 @@ mod tests {
         assert_eq!(latest, Ok(2));
         assert_eq!(closed, [1]);
         assert!(queued.is_empty());
-        // No more paints are required to deliver the final state.
         assert!(!take_unobserved_arrival(&arrivals, &mut observed));
     }
 
@@ -519,8 +462,6 @@ mod tests {
         let arrivals = AtomicU64::new(2);
         let mut observed = 0;
         let mut queued = VecDeque::from([1, 2]);
-        // Deliberately broken old behavior consumes both notifications but
-        // removes only the first frame. Repeated idle polls cannot find frame 2.
         assert!(take_unobserved_arrival(&arrivals, &mut observed));
         assert_eq!(queued.pop_front(), Some(1));
         for _ in 0..3 {
@@ -577,15 +518,10 @@ mod tests {
         let arrivals = AtomicU64::new(4);
         let mut observed = 1;
 
-        // A visual-host move retains the pool/session and advances only the
-        // observation cursor, so old queued frames are not presented after
-        // the move.
         mark_arrivals_observed(&arrivals, &mut observed);
         assert_eq!(observed, 4);
         assert!(!take_unobserved_arrival(&arrivals, &mut observed));
 
-        // The same retained callback stream still exposes the first frame
-        // that arrives after reparenting.
         arrivals.fetch_add(1, Ordering::Relaxed);
         assert!(take_unobserved_arrival(&arrivals, &mut observed));
         assert_eq!(observed, 5);

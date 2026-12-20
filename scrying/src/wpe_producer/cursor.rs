@@ -1,19 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Cursor-shape reporting via `WebKitWebView::mouse-target-changed`.
-//!
-//! Port of `webkitgtk_producer/cursor.rs` — WPEWebKit 2.52.3 exposes
-//! the same `mouse-target-changed` signal + `WebKitHitTestResult`
-//! context bitmask as WebKitGTK, so the precedent transfers
-//! verbatim. We connect the signal on the WebView, extract the
-//! context flags, map them through [`shape_from_hit_test`] to the
-//! cross-platform [`crate::CursorShape`] enum, and stash the result
-//! in the producer's slot for `poll_cursor_shape` to drain.
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,12 +6,6 @@ use crate::CursorShape;
 
 use super::producer::WpeProducer;
 
-// WebKit hit-test context bitmask values — verified against
-// /usr/include/wpe-webkit-2.0/wpe/WebKitHitTestResult.h. Identical to
-// the WebKitGTK header constants the GTK precedent copies; kept here
-// (rather than re-exported from `webkitgtk_producer::cursor`) because
-// that module is gated on `target_os = "linux"` + webkit2gtk and we
-// don't want a cross-producer dependency.
 const HIT_TEST_CONTEXT_DOCUMENT: u32 = 1 << 1;
 const HIT_TEST_CONTEXT_LINK: u32 = 1 << 2;
 const HIT_TEST_CONTEXT_IMAGE: u32 = 1 << 3;
@@ -36,10 +14,6 @@ const HIT_TEST_CONTEXT_EDITABLE: u32 = 1 << 5;
 const HIT_TEST_CONTEXT_SCROLLBAR: u32 = 1 << 6;
 const HIT_TEST_CONTEXT_SELECTION: u32 = 1 << 7;
 
-/// Connect `mouse-target-changed` on the WebView and route the
-/// translated [`CursorShape`] into `cursor_slot`. De-duplicates by
-/// remembering the last raw context bitmask so a stream of moves
-/// over the same element doesn't churn the slot.
 pub(super) fn install(
     webview: &wpe_webkit::WebView,
     cursor_slot: &Rc<RefCell<Option<CursorShape>>>,
@@ -59,12 +33,6 @@ pub(super) fn install(
 }
 
 impl WpeProducer {
-    /// Pump the producer's main context until a cursor shape matching
-    /// `predicate` lands in the slot, or `timeout` elapses. Mirrors
-    /// the GTK precedent — useful for runtime smokes that need to
-    /// assert on a specific shape after a synthesized mouse-move.
-    /// Non-blocking hosts should use the trait-level
-    /// `poll_cursor_shape` instead.
     #[cfg(feature = "wpe")]
     pub fn wait_for_cursor_shape<F: Fn(&CursorShape) -> bool>(
         &self,
@@ -88,11 +56,6 @@ impl WpeProducer {
     }
 }
 
-/// Map a `WebKitHitTestResultContext` bitmask to a [`CursorShape`].
-/// Precedence order: editable > link > scrollbar > selection >
-/// image/media > document. Mirrors the GTK precedent — the
-/// WebKitHitTestResult context bits are identical across GTK and
-/// WPE backends of WebKit2.
 pub(super) fn shape_from_hit_test(context: u32) -> CursorShape {
     if context & HIT_TEST_CONTEXT_EDITABLE != 0 {
         CursorShape::Text

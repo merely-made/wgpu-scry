@@ -1,18 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Linux WPE producer (WPEPlatform headless).
-//!
-//! The Linux primary: a self-owned headless `WPEDisplay` +
-//! `WebKitWebView` render into DMABUF buffers that scrying imports
-//! through wgpu's Vulkan backend. GObject mechanics come from the `glib`
-//! crate; only WPE-specific symbols are hand-written `extern "C"`
-//! (see [`ffi`]). FFI is gated behind the `wpe` cargo feature; the
-//! producer types compile without it so the `lib.rs` alias still builds.
-
 #![cfg(target_os = "linux")]
 
 mod config;

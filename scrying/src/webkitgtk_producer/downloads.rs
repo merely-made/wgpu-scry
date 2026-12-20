@@ -1,26 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Download lifecycle bridge: `WebContext::download-started` →
-//! per-Download signal handlers → `NavigationEvent::DownloadStarted` /
-//! `DownloadProgress` / `DownloadFinished` on the producer's nav-event
-//! queue.
-//!
-//! Destination handling: each download lands under
-//! `<config.data_dir>/downloads/<suggested_filename>`. WebKitGTK's
-//! `decide-destination` signal isn't connected; instead the
-//! destination is set synchronously inside `download-started` (before
-//! any bytes flow). Hosts that want a per-download destination prompt
-//! can layer a `set_download_handler` API on top in a future slice —
-//! mirrors the macOS producer's pattern.
-//!
-//! Progress throttling: `received-data` fires at engine refresh rate.
-//! `DownloadProgress` events are coalesced to ≤ ~10 Hz per download
-//! to avoid drowning the nav-event queue.
-
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -32,9 +9,6 @@ use crate::{DownloadId, NavigationEvent};
 
 use super::navigation::NavState;
 
-/// Wire the WebContext download-started signal to the shared
-/// nav-event queue. Called from the producer constructor with the
-/// configured downloads directory and the shared `NavState`.
 pub(crate) fn install(
     context: &WebContext,
     downloads_dir: PathBuf,
@@ -76,14 +50,8 @@ fn on_download_started(
         .map(|r| r.content_length())
         .filter(|n| *n > 0);
 
-    // Ensure the downloads directory exists, then pick a path.
     let _ = std::fs::create_dir_all(downloads_dir);
     let destination_path = downloads_dir.join(&suggested_filename);
-    // WebKit refuses to overwrite an existing file with the same
-    // destination URI ("File exists"). For host-default placement,
-    // clear the stale entry — the host is opting into our naming
-    // policy here, so we own the slot. Hosts that want collision
-    // avoidance can wrap this with their own pre-check.
     let _ = std::fs::remove_file(&destination_path);
     download.set_destination(&format!("file://{}", destination_path.display()));
 
@@ -98,7 +66,6 @@ fn on_download_started(
             total_bytes_expected,
         });
 
-    // Per-download progress throttle + cumulative-bytes counter.
     let last_progress = Rc::new(Cell::new(Instant::now() - Duration::from_secs(1)));
     let bytes_written = Rc::new(Cell::new(0u64));
 
@@ -165,11 +132,6 @@ use crate::WebSurfaceError;
 use super::producer::WebKitGtkProducer;
 
 impl WebKitGtkProducer {
-    /// Kick off a programmatic download of `url`. Returns immediately
-    /// once WebKit has accepted the download; the host watches
-    /// `NavigationEvent::DownloadStarted` / `DownloadProgress` /
-    /// `DownloadFinished` on the nav-event queue for lifecycle
-    /// updates.
     pub fn download_url(&self, url: &str) -> Result<(), WebSurfaceError> {
         match self.webview.download_uri(url) {
             Some(_dl) => Ok(()),

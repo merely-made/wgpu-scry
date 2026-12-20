@@ -1,14 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Wgpu render loop for the demo. Sets up a Metal-backed wgpu surface
-//! against the winit window and draws the WKWebView's
-//! ScreenCaptureKit-imported `MTLTexture` (when capture is live) as a
-//! full-screen blit.
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,19 +16,10 @@ struct VsOut {
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VsOut {
-    // Full-screen triangle covers the whole NDC viewport. The
-    // fragment shader discards the left half so the WKWebView
-    // subview shows through unobstructed there; the right half
-    // displays the imported texture at native aspect (UV maps the
-    // texture's full 0..1 range onto NDC x in [0..1]).
     let x = f32((vid & 1u) << 2u) - 1.0;
     let y = f32((vid & 2u) << 1u) - 1.0;
     var out: VsOut;
     out.pos = vec4<f32>(x, y, 0.0, 1.0);
-    // UV.x = NDC x: negative on the left half (discarded), 0..1
-    // across the right half. UV.y is Y-flipped because IOSurface /
-    // SCK textures use a top-left origin while wgpu NDC is
-    // bottom-left.
     out.uv = vec2<f32>(x, 1.0 - (y + 1.0) * 0.5);
     return out;
 }
@@ -66,30 +46,10 @@ pub struct WgpuRender {
     sampler: wgpu::Sampler,
     importer: WgpuTextureImporter,
     pub host_context: HostWgpuContext,
-    /// Counter incremented per imported frame the renderer actually
-    /// drew. Useful for the demo to log progress.
     pub frames_drawn: u64,
-    /// When set to `Some(n)`, every `n`-th imported frame is read
-    /// back from GPU memory to an `image::RgbaImage` and saved as
-    /// `demo-mac-frame-NNNN.png`. Verifies the IOSurface → MTLTexture
-    /// → wgpu::Texture chain is pixel-faithful end-to-end.
     pub dump_every: Option<u64>,
-    /// Counter for dump file names. Independent of `frames_drawn`
-    /// so the dump indices remain monotonic even when `dump_every`
-    /// is changed live.
     pub dumps_written: u64,
-    /// Most recent imported texture. SCK delivers samples on its
-    /// own cadence; on frames where `try_acquire_frame` has no new
-    /// sample ready we re-render the previous one rather than
-    /// clearing — otherwise the right half blanks on every miss.
     last_imported: Option<ImportedTexture>,
-    /// Latency-probe state. Once per second the demo logs SCK
-    /// delivery rate (push cadence) vs consume rate (frames the
-    /// consumer actually received via `try_acquire_frame`) vs
-    /// render rate (wgpu redraws). The deltas come from
-    /// [`WkWebViewProducer::capture_metrics`] minus the previous
-    /// snapshot, so the rates reflect the *last second*, not the
-    /// stream-lifetime average.
     last_metrics_at: Option<Instant>,
     last_samples_received: u64,
     last_samples_consumed: u64,
@@ -110,7 +70,6 @@ impl WgpuRender {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
-                // wgpu 30 limit bucketing, off to keep the adapter's real limits.
                 apply_limit_buckets: false,
             })
             .await?;
@@ -140,7 +99,6 @@ impl WgpuRender {
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode: caps.present_modes[0],
-            // wgpu 30 made surface color space explicit; Auto keeps pre-30 behavior.
             color_space: wgpu::SurfaceColorSpace::Auto,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
@@ -242,24 +200,12 @@ impl WgpuRender {
         })
     }
 
-    /// Read back the imported wgpu texture's pixels to CPU memory and
-    /// save as `demo-mac-frame-NNNN.png`. Verifies that the
-    /// IOSurface → `MTLTexture` → `wgpu::Texture` chain produces the
-    /// pixels we expect.
-    ///
-    /// Allocates a fresh staging buffer per call (one PNG per
-    /// `dump_every` frames is rare enough that pooling doesn't pay
-    /// for itself).
     fn dump_imported_texture(
         &mut self,
         texture: &wgpu::Texture,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let width = texture.width();
         let height = texture.height();
-        // wgpu requires `bytes_per_row` to be a multiple of
-        // `COPY_BYTES_PER_ROW_ALIGNMENT` (256). For BGRA8, the natural
-        // row stride is `width * 4`; round up to the next 256-byte
-        // boundary and trim the padding when we write the PNG.
         let bytes_per_pixel = 4u32;
         let unpadded_bytes_per_row = width * bytes_per_pixel;
         let padded_bytes_per_row = unpadded_bytes_per_row
@@ -310,15 +256,12 @@ impl WgpuRender {
         receiver.recv()??;
 
         let view = slice.get_mapped_range().expect("map range");
-        // Strip the per-row padding into a packed BGRA8 buffer, then
-        // swap to RGBA8 for the `image` crate's PNG encoder.
         let mut rgba = Vec::with_capacity((unpadded_bytes_per_row * height) as usize);
         for row in 0..height as usize {
             let start = row * padded_bytes_per_row as usize;
             let end = start + unpadded_bytes_per_row as usize;
             let chunk = &view[start..end];
             for px in chunk.chunks_exact(4) {
-                // texture format is BGRA8Unorm.
                 rgba.push(px[2]);
                 rgba.push(px[1]);
                 rgba.push(px[0]);
@@ -341,16 +284,9 @@ impl WgpuRender {
         self.surface_config.width = width.max(1);
         self.surface_config.height = height.max(1);
         self.surface.configure(&self.device, &self.surface_config);
-        // Drop the cached pre-resize texture: its pixel dimensions
-        // are stale and stretching them over the new right-half
-        // shows a briefly distorted page until SCK delivers a new
-        // sample at the new window size.
         self.last_imported = None;
     }
 
-    /// Present the host-owned wgpu surface without touching the producer's
-    /// latest-sample slot. Capture assertions use this as a compositor
-    /// heartbeat while their test driver remains the sole frame consumer.
     pub fn present_without_acquire(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
@@ -423,8 +359,6 @@ impl WgpuRender {
             Ok(_) | Err(_) => None,
         };
 
-        // Optional readback of the *fresh* import only — re-dumping a
-        // cached frame would just produce duplicate PNGs.
         if let Some(new) = new_imported.as_ref()
             && let Some(every) = self.dump_every
             && every > 0
@@ -507,8 +441,6 @@ impl WgpuRender {
             }
             self.frames_drawn = self.frames_drawn.wrapping_add(1);
         } else {
-            // No imported frame yet: clear with a recognizable color
-            // so we can see the surface is alive even before capture.
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("demo-mac-clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -534,7 +466,6 @@ impl WgpuRender {
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
-        // wgpu 30 moved presentation from SurfaceTexture to Queue.
         self.queue.present(surface_texture);
 
         self.maybe_log_metrics(producer);

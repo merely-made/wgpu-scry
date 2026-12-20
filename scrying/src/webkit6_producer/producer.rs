@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! [`WebKit6Producer`] struct, construction, Drop.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -27,17 +19,11 @@ use super::navigation::{NavState, install_load_signals};
 use super::scheme_handler;
 use super::script_message;
 
-/// Linux WebKitGTK 6.0 producer. Hosts a `WebKitWebView` inside a
-/// hidden top-level `gtk4::Window` and emits CPU RGBA snapshots via
-/// `webkit_web_view_get_snapshot` (→ `gdk::Texture`).
 pub struct WebKit6Producer {
     pub(crate) capabilities: WebSurfaceCapabilities,
     pub(crate) webview: WebView,
     pub(crate) window: gtk::Window,
     pub(crate) _context: WebContext,
-    /// WebKitGTK 6.0 split website-data + cache directories out of
-    /// `WebContext` into a separate `NetworkSession` (1:1 with a
-    /// WebView). Held for lifetime — the WebView refs it internally.
     pub(crate) _network_session: NetworkSession,
     pub(crate) size: PhysicalSize<u32>,
     pub(crate) offset: (f32, f32),
@@ -49,34 +35,15 @@ pub struct WebKit6Producer {
     pub(crate) snapshot_in_flight: Cell<bool>,
     pub(crate) snapshot_size: Cell<PhysicalSize<u32>>,
     pub(crate) nav_state: Rc<RefCell<NavState>>,
-    /// FIFO of incoming `window.webkit.messageHandlers.scry.postMessage`
-    /// payloads from page JS. Drained by
-    /// [`crate::WebSurfaceProducer::poll_web_message`] or pumped via
-    /// [`Self::wait_for_web_message`]. Installed by
-    /// [`super::script_message::install`] in [`Self::new`].
     pub(crate) web_messages: Rc<RefCell<VecDeque<String>>>,
-    /// Latest cursor shape reported by `mouse-target-changed`. Drained
-    /// by [`crate::WebSurfaceProducer::poll_cursor_shape`] or pumped
-    /// via [`Self::wait_for_cursor_shape`]. Installed by
-    /// [`super::cursor::install`] in [`Self::new_with_url_schemes`].
     pub(crate) cursor_shape: Rc<RefCell<Option<CursorShape>>>,
 }
 
 impl WebKit6Producer {
-    /// Construct the producer. Initializes GTK 4 if needed (must be
-    /// on the GTK main thread), creates a persistent `WebContext`
-    /// rooted at `config.data_dir`, builds the WebView inside a
-    /// hidden top-level `gtk4::Window`, and wires load-event
-    /// signal handlers.
     pub fn new(config: WebKit6ProducerConfig) -> Result<Self, WebSurfaceError> {
         Self::new_with_url_schemes(config, HashMap::new())
     }
 
-    /// Construct the producer with custom URL scheme handlers
-    /// registered against the producer's `WebContext` before the
-    /// `WebView` is built — so the very first navigation can already
-    /// resolve `myapp://...` URIs. Mirrors the GTK 3 producer's
-    /// `new_with_url_schemes` constructor.
     pub fn new_with_url_schemes(
         config: WebKit6ProducerConfig,
         url_schemes: HashMap<String, UrlSchemeHandlerFn>,
@@ -96,10 +63,6 @@ impl WebKit6Producer {
             ))
         })?;
 
-        // WebKitGTK 6.0 moved data + cache directory configuration
-        // out of `WebContext` (which is process-wide) and into a new
-        // `NetworkSession` type that's 1:1 with the WebView. Build
-        // both and wire them to the view via `WebViewBuilder`.
         let data_dir_str = config.data_dir.to_string_lossy().to_string();
         let network_session = NetworkSession::new(Some(&data_dir_str), Some(&data_dir_str));
         let cookie_manager = network_session.cookie_manager().ok_or_else(|| {
@@ -111,19 +74,9 @@ impl WebKit6Producer {
             webkit6::CookiePersistentStorage::Sqlite,
         );
         let context = WebContext::new();
-        // Custom URL scheme handlers must be registered on the
-        // WebContext BEFORE the WebView is built, so the very first
-        // navigation can already resolve registered schemes. webkit6
-        // keeps `register_uri_scheme` on `WebContext` (unlike cookies
-        // and downloads, which moved to `NetworkSession` under the
-        // 2022 GLib API).
         if !url_schemes.is_empty() {
             scheme_handler::register_all(&context, url_schemes);
         }
-        // Build an explicit `UserContentManager` so the JS-messaging
-        // bridge has a stable handle to register handlers + inject
-        // user scripts against. `WebView::builder().user_content_manager(...)`
-        // wires it via the GObject construct property.
         let ucm = UserContentManager::new();
         let webview = WebView::builder()
             .web_context(&context)
@@ -131,20 +84,6 @@ impl WebKit6Producer {
             .user_content_manager(&ucm)
             .build();
 
-        // GTK 4 dropped `GtkOffscreenWindow`, and WebKitGTK 6.0
-        // refuses to snapshot a hidden surface ("There was an error
-        // creating the snapshot" — the renderer no-ops when the
-        // window isn't mapped). Workaround: keep the window mapped
-        // but visually invisible via `set_opacity(0.0)`. The
-        // compositor allocates the surface so WebKit's GPU process
-        // engages, but the window draws nothing on screen.
-        // Additionally we set the WebView's `set_size_request` to
-        // the requested capture dimensions while the host window
-        // itself can stay tiny — `present()` will then resize the
-        // window to fit the child (Wayland compositor permitting).
-        //
-        // A truly headless GTK 4 path (custom GtkRoot, direct
-        // GdkSurface creation, etc.) is future work.
         let window = gtk::Window::new();
         window.set_decorated(false);
         window.set_default_size(config.size.width as i32, config.size.height as i32);
@@ -205,11 +144,6 @@ impl WebKit6Producer {
         self.size
     }
 
-    /// Fire-and-forget JS dispatch used by the input-forwarding path
-    /// to push synthesized DOM events at page handlers. Mirrors the
-    /// GTK 3 producer's `run_input_js`: no completion callback because
-    /// input is one-way; the JS errors out silently if the page
-    /// doesn't have a sensible target element.
     pub(crate) fn run_input_js(&self, js: &str) {
         self.webview
             .evaluate_javascript(js, None, None, webkit6::gio::Cancellable::NONE, |_| {});

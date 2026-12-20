@@ -1,36 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Linux WebKitGTK 6.0 (GTK 4 / libadwaita-era) producer.
-//!
-//! Sibling to [`crate::webkitgtk_producer`] (GTK 3 / WebKitGTK 4.1).
-//! Selected via the `webkit6` cargo feature, which pulls
-//! `gtk4 = "0.11"` + `webkit6 = "0.6"` (+ their transitive
-//! glib 0.22 / gdk4 / gio / soup3 0.9 / javascriptcore 1.x) and
-//! supersedes `webkitgtk-fallback`'s GTK 3 stack when enabled.
-//!
-//! ## Architecture differences from the GTK 3 producer
-//!
-//! GTK 4 removed `GtkOffscreenWindow`. To host a WebView without a
-//! visible window we create a top-level `gtk4::Window`, parent the
-//! WebView via `window.set_child(...)`, and explicitly `realize()`
-//! it — never calling `present()`. WebKit's GPU process renders
-//! independently of GTK widget visibility, so snapshots work; only
-//! the widget's input routing is degraded (GTK 4 doesn't accept
-//! synthetic events through the old `gtk_main_do_event` path).
-//!
-//! ## Phase coverage
-//!
-//! First-slice scope (this commit): navigate + offscreen-rendered
-//! CPU snapshot via `webkit_web_view_get_snapshot` →
-//! [`gdk::Texture::download`] → un-premultiplied RGBA →
-//! [`crate::WebSurfaceFrame::CpuRgba`]. Cookies / URL schemes /
-//! input forwarding / IME / cursor reporting / popup intercept /
-//! downloads all parallel-port to follow-on slices.
-
 #![cfg(all(target_os = "linux", feature = "webkit6"))]
 
 mod capture;
@@ -57,10 +24,6 @@ use crate::{
 pub use config::WebKit6ProducerConfig;
 pub use producer::WebKit6Producer;
 
-/// The CPU snapshot path is demand-driven. The legacy `try_acquire_frame`
-/// returns `None` without initiating a snapshot; transfer-aware callers can
-/// use the asynchronous request/poll route, while callers that accept a
-/// blocking capture may still call `acquire_frame`.
 pub(crate) fn linux_webkit6_capabilities() -> WebSurfaceCapabilities {
     WebSurfaceCapabilities {
         backend: SystemWebviewBackend::WebKitGtk,

@@ -1,28 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Windows-only WebView2 composition-controller capture producer.
-//!
-//! This owns the moving parts the demo previously inlined:
-//! - WebView2 environment / composition controller / controller / webview
-//! - Windows.UI.Composition compositor, desktop window target, root + webview
-//!   visuals
-//! - Windows.Graphics.Capture item / frame pool / session lifecycle
-//! - Post-StartCapture content invalidation nudge for the first frame
-//! - Shared-handle export for the host's `wgpu-native-texture-interop` importer
-//!
-//! The proven flow this encapsulates was validated as:
-//! 1. Create a real WebView2 composition-controller WebView.
-//! 2. Attach it to a WinComp container visual.
-//! 3. Feed the visual to `GraphicsCaptureItem::CreateFromVisual`.
-//! 4. Start WGC capture.
-//! 5. Nudge WebView content after `StartCapture`.
-//! 6. Receive a `Bgra8Unorm` frame.
-//! 7. Bridge D3D11 capture output into a DX12-importable native frame.
-
 mod auth_permissions;
 mod browser;
 mod callbacks;
@@ -171,38 +146,16 @@ pub struct WebView2FindResult {
     pub match_count: i32,
 }
 
-/// Configuration for `WebView2CompositionProducer::new`.
 #[derive(Clone, Debug)]
 pub struct WebView2CompositionConfig {
-    /// Initial size of the WebView visual and capture region.
     pub size: PhysicalSize<u32>,
-    /// Offset of the root visual relative to the parent window.
     pub offset: (f32, f32),
-    /// User-data directory for the WebView2 environment. Created if missing.
     pub user_data_dir: PathBuf,
-    /// Default directory for WebView2 downloads when no host download handler
-    /// overrides the destination.
     pub download_dir: PathBuf,
-    /// When `true`, create the CompositionController in WebView2 InPrivate
-    /// mode. Cookies, local storage, and IndexedDB are scoped to this
-    /// controller and are discarded when it is dropped. The `user_data_dir`
-    /// is still supplied to WebView2 as the environment root, but this
-    /// producer does not persist page storage into that profile.
     pub non_persistent: bool,
-    /// Optional CSS color used for a sprite visual placed under the WebView
-    /// visual. Mostly useful as a diagnostic backstop while the WebView paints.
     pub diagnostic_backdrop: Option<(u8, u8, u8)>,
-    /// Timeout for the navigation-completed wait inside `navigate_to_string`.
     pub navigation_timeout: Duration,
-    /// Timeout for `acquire_frame` to wait on `TryGetNextFrame`.
     pub frame_timeout: Duration,
-    /// Shared DX12 fence supplied by the host.
-    ///
-    /// Imported WebView2 frames require this fence. The producer opens it on
-    /// its D3D11 device, signals it after each copy, and emits the resulting
-    /// value with the frame. The host must retain the synchronizer and import
-    /// with it so its D3D12 queue waits before sampling. The producer borrows
-    /// this synchronizer while it exists and never closes its handle directly.
     fence_synchronizer: Option<Arc<crate::native_frame::Dx12FenceSynchronizer>>,
 }
 
@@ -223,9 +176,6 @@ impl WebView2CompositionConfig {
         }
     }
 
-    /// Switch this config into WebView2 InPrivate / non-persistent mode.
-    /// Cookie, local-storage, and IndexedDB activity for this producer does
-    /// not touch the persistent `user_data_dir` profile and is wiped on drop.
     pub fn non_persistent(mut self) -> Self {
         self.non_persistent = true;
         self
@@ -246,13 +196,6 @@ impl WebView2CompositionConfig {
         self
     }
 
-    /// Configure the required producer-to-host fence using the host's DX12
-    /// synchronizer.
-    ///
-    /// Keep `synchronizer` alive for both the producer and every imported
-    /// frame. Use it with
-    /// [`crate::native_frame::WgpuTextureImporter::with_synchronizer`] when
-    /// consuming those frames.
     pub fn with_dx12_fence_synchronizer(
         mut self,
         synchronizer: Arc<crate::native_frame::Dx12FenceSynchronizer>,
@@ -262,27 +205,13 @@ impl WebView2CompositionConfig {
     }
 }
 
-/// Captured WebView frame ready to be imported via `wgpu-native-texture-interop`.
-///
-/// Every frame has a freshly allocated shared D3D11 destination texture. The
-/// returned native frame owns its exported NT handle through an RAII custody
-/// token; raw handles are deliberately not exposed. The host must import each
-/// frame while retaining the matching `Dx12FenceSynchronizer`.
 pub struct WebView2CompositionFrame {
     pub frame: WebSurfaceFrame,
     pub content_size: PhysicalSize<u32>,
     pub generation: u64,
-    /// Always `true` for this producer. Kept for source compatibility with
-    /// older consumers that conditionally reimported persistent resources.
     pub resource_is_new: bool,
 }
 
-/// Live Windows.Graphics.Capture counters for the WebView2 producer.
-///
-/// `samples_received` counts WGC frames pulled from the frame pool,
-/// `samples_consumed` counts frames emitted to the host, and
-/// `stale_frames_dropped` counts frames skipped because their dimensions no
-/// longer match the producer after a resize or capture restart.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CaptureMetrics {
     pub samples_received: u64,
@@ -290,30 +219,16 @@ pub struct CaptureMetrics {
     pub stale_frames_dropped: u64,
 }
 
-/// WebView2 + WinComp + WGC capture producer.
-///
-/// Construction sets up the composition tree and the WebView2 environment.
-/// Capture is started lazily on the first `acquire_frame` call so the caller
-/// can navigate and prepare content first.
 pub struct WebView2CompositionProducer {
     #[allow(dead_code)]
     parent_hwnd: HWND,
     size: PhysicalSize<u32>,
     frame_timeout: Duration,
-    /// Content-frame counter. Bumps for every emitted capture frame.
     generation: u64,
-    /// Shared-resource allocation counter. Bumps only when the persistent
-    /// destination texture is allocated or reallocated.
     resource_epoch: u64,
 
-    /// Shared per-HWND composition target. Held so the `DesktopWindowTarget`
-    /// outlives every producer attached to it; for a single-pane producer the
-    /// `Arc` refcount is 1.
     #[allow(dead_code)]
     composition_root: Arc<setup::CompositionRoot>,
-    /// This producer's pane container — a child of the shared root visual.
-    /// Carries the pane's offset and size; `set_offset` / `resize` operate on
-    /// it so one pane moves without disturbing siblings.
     pane_container: ContainerVisual,
     webview_visual: ContainerVisual,
 
@@ -325,8 +240,6 @@ pub struct WebView2CompositionProducer {
     webview: ICoreWebView2,
 
     capture_factory: D3D11SharedTextureFactory,
-    /// Retains the shared fence used by the D3D11 producer. Hosts retain a
-    /// clone and give it to their `WgpuTextureImporter`.
     #[allow(dead_code)]
     fence_synchronizer: Arc<crate::native_frame::Dx12FenceSynchronizer>,
     capture_device: IDirect3DDevice,
@@ -336,7 +249,6 @@ pub struct WebView2CompositionProducer {
     capture_stale_frames_dropped: AtomicU64,
     pending_snapshot: Option<(IStream, mpsc::Receiver<windows::core::Result<()>>)>,
 
-    // Every callback and both public polling styles share this FIFO.
     callbacks: Callbacks,
     cursor_queue: Arc<Mutex<VecDeque<CursorShape>>>,
     pending_cookies: Arc<Mutex<Option<Vec<Cookie>>>>,
@@ -385,11 +297,6 @@ impl WebView2CompositionProducer {
 
 impl crate::WebSurfaceProducer for WebView2CompositionProducer {
     fn capabilities(&self) -> WebSurfaceCapabilities {
-        // Windows can produce a `Dx12SharedTexture` whenever the host's
-        // wgpu device is on the DX12 backend; the host context isn't
-        // visible from inside the producer, so we report the shape we
-        // actually emit (`Dx12SharedTexture` frames) and leave the
-        // host-backend match-up to the consumer's import call.
         WebSurfaceCapabilities {
             backend: SystemWebviewBackend::WebView2,
             preferred_mode: WebSurfaceMode::ImportedTexture,
@@ -521,7 +428,6 @@ impl crate::WebSurfaceProducer for WebView2CompositionProducer {
         &mut self,
         parent_hwnd: *mut std::ffi::c_void,
     ) -> Result<(), WebSurfaceError> {
-        // SAFETY: upheld by the trait method's safety contract.
         unsafe { WebView2CompositionProducer::reparent_to_hwnd(self, parent_hwnd) }
     }
 
@@ -678,8 +584,6 @@ fn add_script_to_execute_on_document_created_blocking(
 ) -> Result<(), WebSurfaceError> {
     let webview = webview.clone();
     AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         Box::new(move |handler| unsafe {
             let script = CoTaskMemPWSTR::from(script.as_str());
             webview
@@ -696,8 +600,6 @@ fn add_script_to_execute_on_document_created_blocking(
 fn pump_messages_for(duration: Duration) {
     let deadline = Instant::now() + duration;
     while Instant::now() < deadline {
-        // SAFETY: drains this thread's own message queue into a local MSG; WebView2's
-        // callbacks run on this thread, which owns the controller.
         unsafe {
             let mut message = MSG::default();
             let mut drained = 0;
@@ -722,8 +624,6 @@ fn pump_until(timeout: Duration, rx: &mpsc::Receiver<()>) -> Result<(), ()> {
         if Instant::now() >= deadline {
             return Err(());
         }
-        // SAFETY: drains this thread's own message queue into a local MSG; WebView2's
-        // callbacks run on this thread, which owns the controller.
         unsafe {
             let mut message = MSG::default();
             let mut drained = 0;
@@ -747,15 +647,11 @@ fn platform<E: std::fmt::Display>(context: &'static str) -> impl FnOnce(E) -> We
 }
 
 fn stream_to_bytes(stream: &IStream) -> windows::core::Result<Vec<u8>> {
-    // SAFETY: calls a method on a live COM reference held in this scope; pointer
-    // arguments are live locals or buffers sized for the call.
     unsafe { stream.Seek(0, STREAM_SEEK_SET, None)? };
     let mut bytes = Vec::new();
     loop {
         let mut chunk = [0u8; 8192];
         let mut read = 0u32;
-        // SAFETY: `stream` is a live IStream; the pointer and length describe a local
-        // buffer, and the byte count out-parameter is a live local.
         unsafe {
             stream
                 .Read(
@@ -779,8 +675,6 @@ where
 {
     let mut value = PWSTR::null();
     if read(&mut value).is_ok() {
-        // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-        // frees it exactly once.
         unsafe { consume_pwstr(value) }
     } else {
         String::new()
@@ -799,11 +693,7 @@ unsafe fn consume_pwstr(p: PWSTR) -> String {
     if p.is_null() {
         return String::new();
     }
-    // SAFETY: this function's contract requires `p` to be a valid NUL-terminated
-    // CoTaskMem string from WebView2.
     let s = unsafe { p.to_string() }.unwrap_or_default();
-    // SAFETY: `p` is a non-null CoTaskMem string WebView2 handed over (this
-    // function's contract); it is freed once here and not used after.
     unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
     s
 }

@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::super::*;
 
 pub(crate) fn validate_platform_touch_input(
@@ -27,9 +21,6 @@ window.chrome.webview.postMessage('touch:ready');
         pressure,
         tilt: (0.0, 0.0),
     };
-    // Exercise the native touch sequence. SendPointerInput succeeds, but the
-    // current WebView2 runtime does not expose these injected touch events to
-    // the page's PointerEvent handlers.
     producer.send_pointer_input(make_event(scrying::PointerEventKind::Activate, 0.0))?;
     producer.send_pointer_input(make_event(scrying::PointerEventKind::Enter, 0.0))?;
     producer.send_pointer_input(make_event(scrying::PointerEventKind::Down, 0.5))?;
@@ -76,8 +67,6 @@ pub(crate) fn validate_platform_keyboard_smoke(
     )?;
     producer.move_focus(scrying::FocusReason::Programmatic)?;
     pump_windows_messages_for(std::time::Duration::from_millis(150));
-    // No mouse-click sequence here: --accelerator-test passes the same
-    // SendInput path with no mouse click, so the click was a confound.
     focus_host_window(parent_hwnd)?;
     send_system_text(EXPECTED)?;
 
@@ -91,13 +80,6 @@ pub(crate) fn validate_platform_keyboard_smoke(
             Ok(())
         },
         other => {
-            // Failure path: dump HWND tree + GetFocus so the next reader can
-            // see what state the smoke was in. Historically (pre-2026-05-13)
-            // this smoke included a `producer.send_mouse_input` sequence
-            // before SendInput that shifted DOM focus off the target input;
-            // removing that fixed it. If you see this message again, check
-            // whether something new is interfering with focus after
-            // `keyboard-smoke:focused` confirms the JS focus.
             log_keyboard_focus_diagnostics(parent_hwnd, "fail diagnostics");
             let observed = other.unwrap_or_default();
             Err(format!(
@@ -178,7 +160,6 @@ fn enumerate_descendants(
         let n = unsafe { GetClassNameW(hwnd, &mut name) };
         let class = String::from_utf16_lossy(&name[..n as usize]);
         let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
-        // Walk up to root to compute depth.
         let mut depth = 0;
         let mut current = hwnd;
         while current != ctx.root {
@@ -712,10 +693,6 @@ fn focus_host_window(
         let foreground = unsafe { GetForegroundWindow() };
         let host_thread = unsafe { GetWindowThreadProcessId(parent_hwnd, None) };
         let foreground_thread = unsafe { GetWindowThreadProcessId(foreground, None) };
-        // A service-launched self-hosted runner can leave another window's
-        // input queue in front. Attach only long enough to perform the normal
-        // foreground handoff; setting Win32 focus here breaks WebView2's
-        // CompositionController focus established above.
         let attached = host_thread != 0
             && foreground_thread != 0
             && host_thread != foreground_thread
@@ -859,8 +836,6 @@ pub(crate) fn validate_platform_scripted(
         kind: scrying::MouseEventKind::Move,
         virtual_keys: scrying::MouseVirtualKeys::default(),
         mouse_data: 0,
-        // The headed Windows runner is at 200% DPI: WebView2 input uses
-        // physical pixels while DOM client coordinates are CSS pixels.
         point: (64, 64),
     })?;
     wait_for_web_message(

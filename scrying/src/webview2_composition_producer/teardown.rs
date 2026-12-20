@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 impl Drop for WebView2CompositionProducer {
@@ -14,8 +8,6 @@ impl Drop for WebView2CompositionProducer {
             let _ = state.pool.Close();
             let _ = state;
         }
-        // SAFETY: removes a token this producer registered on the same live WebView2
-        // interface, on the UI thread that owns it.
         unsafe {
             let _ = self
                 .webview
@@ -71,8 +63,6 @@ impl Drop for WebView2CompositionProducer {
             }
             let _ = self.controller.Close();
         }
-        // Detach this pane from the shared root so a dropped producer doesn't
-        // leave a stale visual behind for the other panes on the same HWND.
         if let Ok(children) = self.composition_root.root_visual.Children() {
             let _ = children.Remove(&self.pane_container);
         }

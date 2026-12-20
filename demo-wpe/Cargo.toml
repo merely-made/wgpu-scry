@@ -14,12 +14,6 @@ path = "src/main.rs"
 dpi = "0.1.2"
 scrying = { path = "../scrying", features = ["wpe"] }
 
-# Used to pump the GLib main context between frame-acquire retries
-# (same shape as `scrying/tests/wpe_input.rs::acquire_with_pump`),
-# and to close DMABUF plane fds via `libc::close` before exit. Both
-# crates are already in the workspace dependency graph via scrying's
-# `wpe` feature + linux target deps; listing them here just makes
-# them directly nameable from this binary.
 glib = ">=0.22.0, <0.23.0"
 libc = "0.2"
 

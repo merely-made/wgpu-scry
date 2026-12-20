@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
@@ -123,8 +117,6 @@ pub(super) fn run_stress_test(
     }
 }
 
-/// Verify separate WebKitNetworkSession storage directories isolate persistent
-/// cookies in both directions, using actual producer instances and stores.
 pub(super) fn run_profile_test(size: PhysicalSize<u32>) -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("scrying-profile-test-{}", std::process::id()));
     if root.exists() {

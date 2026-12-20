@@ -1,13 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! [`WebSurfaceProducer`] trait implementation. Bridges the
-//! cross-platform trait surface onto the macOS-specific machinery in
-//! [`super::producer::WkWebViewProducer`] / sibling submodules.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -39,14 +29,9 @@ impl WebSurfaceProducer for WkWebViewProducer {
 
     fn acquire_frame(&mut self) -> Result<WebSurfaceFrame, WebSurfaceError> {
         if self.capture.is_none() {
-            // Slice-A behavior: capture has not been started, so the
-            // WKWebView remains a platform overlay child and the
-            // consumer composites it itself.
             return Ok(WebSurfaceFrame::OverlayOnly);
         }
 
-        // Capture is live: pump the run loop up to `frame_timeout`
-        // waiting for the next sample buffer.
         let timeout = self.config.frame_timeout;
         let start = Instant::now();
         let run_loop = NSRunLoop::currentRunLoop();
@@ -60,7 +45,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 ));
             }
             let until = NSDate::dateWithTimeIntervalSinceNow(0.008);
-            // SAFETY: reads an immutable framework string constant that is set at load time.
             let _ = run_loop.runMode_beforeDate(unsafe { NSDefaultRunLoopMode }, &until);
         }
     }
@@ -169,8 +153,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
         self.reset_nav_result()?;
 
         let html_ns = NSString::from_str(html);
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview().loadHTMLString_baseURL(&html_ns, None);
         }
@@ -195,8 +177,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
         let request = NSURLRequest::requestWithURL(&ns_url);
 
         self.reset_nav_result()?;
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview().loadRequest(&request);
         }
@@ -218,13 +198,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 "WKWebView is not in a window — move_focus requires the parent NSView to be embedded in an NSWindow".into(),
             )
         })?;
-        // WKWebView ↘ NSView ↘ NSResponder. AppKit's `FocusReason`
-        // distinctions (Programmatic / Next / Previous) don't have a
-        // direct analog on macOS — `selectKeyViewFollowingView:` /
-        // `selectPreviousKeyView:` exist but Cocoa's keyloop is wired
-        // in the responder chain, not via WKWebView. Slice C treats
-        // every `FocusReason` as a programmatic focus move and lets
-        // the host handle keyloop separately.
         let made_first = window.makeFirstResponder(Some(self.webview()));
         if !made_first {
             return Err(WebSurfaceError::Platform(
@@ -283,10 +256,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
         _id: WebRequestId,
         _url: &str,
     ) -> Result<(), WebSurfaceError> {
-        // `WKHTTPCookieStore` exposes only get-all-cookies. The shared `Cookie`
-        // payload does not retain Foundation's host-only/domain-cookie bit, so
-        // filtering the translated values could incorrectly send a host-only
-        // cookie to a subdomain. Do not claim browser-correct URL matching.
         Err(WebSurfaceError::Unsupported(
             "WKHTTPCookieStore does not expose an exact URL-scoped cookie query; scrying cannot safely reconstruct host-only matching from Cookie",
         ))
@@ -303,9 +272,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
             ));
         }
 
-        // WebKit otherwise returns an arbitrary Objective-C value. Ask the page
-        // for the same JSON-shaped result that the WebView2 contract exposes;
-        // direct eval preserves the caller's script semantics.
         let source = format!("JSON.stringify(eval({}))", js_string_literal(script));
         let source = NSString::from_str(&source);
         let events = Arc::clone(&self.web_surface_event_queue);
@@ -314,21 +280,12 @@ impl WebSurfaceProducer for WkWebViewProducer {
             if settled.swap(true, Ordering::AcqRel) {
                 return;
             }
-            // Apple's completion handler borrows both pointers only for
-            // this callback. Neither escapes it.
-            // SAFETY: WebKit passes this object non-null (checked above where it may be nil)
-            // and live for the duration of the completion block.
             let result = unsafe { result.as_ref() };
-            // SAFETY: WebKit passes this object non-null (checked above where it may be nil)
-            // and live for the duration of the completion block.
             let error = unsafe { error.as_ref() };
             let result = match error {
                 Some(error) => Err(error.localizedDescription().to_string()),
                 None => match result.and_then(|value| value.downcast_ref::<NSString>()) {
                     Some(value) => Ok(value.to_string()),
-                    // `JSON.stringify(undefined)` returns undefined; WebView2
-                    // reports that result as JSON null, so retain cross-engine
-                    // result semantics here.
                     None => Ok("null".to_owned()),
                 },
             };
@@ -337,8 +294,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push_back(WebSurfaceEvent::ScriptCompleted { id, result });
         });
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview()
                 .evaluateJavaScript_completionHandler(&source, Some(&completion));
@@ -352,8 +307,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 "reload must be called on the main thread".into(),
             ));
         }
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview().reload();
         }
@@ -366,8 +319,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 "stop must be called on the main thread".into(),
             ));
         }
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview().stopLoading();
         }
@@ -380,13 +331,9 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 "go_back must be called on the main thread".into(),
             ));
         }
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         if !unsafe { self.webview().canGoBack() } {
             return Ok(false);
         }
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview().goBack();
         }
@@ -399,13 +346,9 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 "go_forward must be called on the main thread".into(),
             ));
         }
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         if !unsafe { self.webview().canGoForward() } {
             return Ok(false);
         }
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview().goForward();
         }
@@ -413,14 +356,10 @@ impl WebSurfaceProducer for WkWebViewProducer {
     }
 
     fn can_go_back(&self) -> bool {
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe { self.webview().canGoBack() }
     }
 
     fn can_go_forward(&self) -> bool {
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe { self.webview().canGoForward() }
     }
 
@@ -430,12 +369,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 "set_visible must be called on the main thread".into(),
             ));
         }
-        // `NSView::setHidden:` cascades to the page-side Page
-        // Visibility API: WebKit observes the
-        // `viewDidHide` / `viewDidUnhide` chain (or its KVO
-        // equivalent on `isHidden`) and pushes `visibilitychange`
-        // events with `document.hidden` flipped accordingly. No
-        // `_WK*` SPI involved.
         self.webview().setHidden(!visible);
         Ok(())
     }
@@ -447,34 +380,22 @@ impl WebSurfaceProducer for WkWebViewProducer {
             ));
         }
         if let Some(zoom) = settings.zoom_factor {
-            // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-            // on the main thread; the arguments are live Objective-C objects.
             unsafe {
                 self.webview().setPageZoom(zoom);
             }
         }
         if let Some(ua) = settings.user_agent.as_ref() {
             let ua_ns = NSString::from_str(ua);
-            // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-            // on the main thread; the arguments are live Objective-C objects.
             unsafe {
                 self.webview().setCustomUserAgent(Some(&ua_ns));
             }
         }
         if let Some(devtools) = settings.devtools_enabled {
-            // `isInspectable` is the macOS 13.3+ API. Pre-13.3 the
-            // inspector is enabled via SPI (`_setInspectable:`) which
-            // is out of scope; on those OS versions the call is a
-            // no-op as far as we're concerned.
-            // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-            // on the main thread; the arguments are live Objective-C objects.
             unsafe {
                 self.webview().setInspectable(devtools);
             }
         }
         if let Some(js) = settings.javascript_enabled {
-            // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-            // on the main thread; the arguments are live Objective-C objects.
             unsafe {
                 let config = self.webview().configuration();
                 let prefs = config.preferences();
@@ -483,14 +404,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
             }
         }
         if let Some(policy) = settings.inactive_scheduling_policy {
-            // `inactiveSchedulingPolicy` was added in macOS 14 /
-            // iOS 17. Calling it on older OS versions sends an
-            // unrecognized selector and crashes; gate via
-            // `respondsToSelector:` rather than a runtime
-            // version check (cheaper, equivalent semantically).
-            // The selector is `setInactiveSchedulingPolicy:`.
-            // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-            // on the main thread; the arguments are live Objective-C objects.
             unsafe {
                 use objc2::sel;
                 let config = self.webview().configuration();
@@ -513,42 +426,20 @@ impl WebSurfaceProducer for WkWebViewProducer {
                     };
                     prefs.setInactiveSchedulingPolicy(value);
                 }
-                // Older macOS / iOS: silent no-op. Documented at
-                // the field on `WebSurfaceSettings`.
             }
         }
         if let Some(menus_enabled) = settings.default_context_menus_enabled {
-            // The producer's context-menu user-script
-            // (CONTEXT_MENU_USER_SCRIPT) gates its
-            // `event.preventDefault()` on
-            // `window.__scryingSuppressContextMenu`. Default
-            // (undefined) → suppressed; setting `false` lets
-            // WebKit's engine-default `NSMenu` show. Observability
-            // events fire either way.
-            //
-            // `evaluateJavaScript:` writes to *the current
-            // page* — survives same-document navigations but
-            // resets on top-level loads. The user-script's own
-            // initialisation guard means a subsequent load gets
-            // the default-suppress behavior again unless the
-            // host re-applies the setting after `Completed`.
             let js = if menus_enabled {
                 "window.__scryingSuppressContextMenu = false;"
             } else {
                 "delete window.__scryingSuppressContextMenu;"
             };
             let js_ns = NSString::from_str(js);
-            // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-            // on the main thread; the arguments are live Objective-C objects.
             unsafe {
                 self.webview()
                     .evaluateJavaScript_completionHandler(&js_ns, None);
             }
         }
-        // `builtin_accelerator_keys_enabled` is still ignored —
-        // accelerator keys are handled by the host's responder
-        // chain before WebKit sees them. Silently ignore per the
-        // trait's "ignore unsupported fields" contract.
         Ok(())
     }
 
@@ -558,16 +449,11 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 "post_web_message must be called on the main thread".into(),
             ));
         }
-        // The host script invokes the bridge's private dispatcher,
-        // matching what JS-side `window.chrome.webview.addEventListener`
-        // listeners observe.
         let js_payload = js_string_literal(message);
         let js_source = format!(
             "if (window.chrome && window.chrome.webview && window.chrome.webview._dispatchHostMessage) {{ window.chrome.webview._dispatchHostMessage({js_payload}); }}"
         );
         let js_ns = NSString::from_str(&js_source);
-        // SAFETY: `WKWebView` is MainThreadOnly, so holding the producer means this runs
-        // on the main thread; the arguments are live Objective-C objects.
         unsafe {
             self.webview()
                 .evaluateJavaScript_completionHandler(&js_ns, None);
@@ -616,12 +502,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
         let characters = NSString::from_str(&event.characters);
         let characters_ignoring = NSString::from_str(&event.characters_ignoring_modifiers);
 
-        // For `flagsChanged:` AppKit ignores the characters fields and
-        // relies on `keyCode` + `modifierFlags` — match that behavior.
-        // For key events, characters drive WebKit's text input
-        // pipeline (and therefore IME composition for non-Latin
-        // input — WebKit's `NSTextInputClient` impl reads these
-        // fields).
         let ns_event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             event_type,
             NSPoint::new(0.0, 0.0),
@@ -684,23 +564,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
         self.cursor_shapes.pop_front()
     }
 
-    /// Drag-and-drop forwarding on macOS.
-    ///
-    /// **Capture mode (post-`start_capture`)**: not feasible without
-    /// platform SPI. `WKWebView` receives drags via the
-    /// `NSDraggingDestination` protocol — `draggingEntered:`,
-    /// `draggingUpdated:`, `performDragOperation:`, etc. — all of
-    /// which require an `NSDraggingInfo` instance, an opaque object
-    /// only AppKit's drag manager constructs. There is no public API
-    /// to synthesize one. Slice K territory if a downstream consumer
-    /// builds an SPI bridge; out of scope for the public surface.
-    ///
-    /// **Overlay mode (pre-`start_capture`)**: AppKit's drag manager
-    /// targets the WKWebView directly through the responder chain —
-    /// the host doesn't need to forward anything; WebKit gets the
-    /// drag through standard `NSDraggingDestination` handling.
-    /// `send_drag_input` is therefore unnecessary in this mode and
-    /// returns the same `Unsupported` to make the no-op explicit.
     fn send_drag_input(&mut self, _event: DragInput) -> Result<(), WebSurfaceError> {
         Err(WebSurfaceError::Unsupported(
             "WkWebViewProducer::send_drag_input — capture-mode drag forwarding requires \
@@ -709,42 +572,7 @@ impl WebSurfaceProducer for WkWebViewProducer {
         ))
     }
 
-    /// Forward a touch / pen / pointer event to the WebView.
-    ///
-    /// macOS doesn't have a touch screen as a first-class input
-    /// surface (no public API for synthesizing direct-touch
-    /// `NSEventTypeDirectTouch` events) and `NSEvent::mouseEventWithType`
-    /// doesn't expose pen pressure / tilt fields. So scrying maps
-    /// every `PointerInput` to a synthetic mouse-event dispatch via
-    /// the same `synthesize_mouse_event` path used for
-    /// `send_mouse_input`. Pressure / tilt / `pointer_id` are
-    /// preserved at the API surface but **dropped at the WebKit
-    /// layer**: WebKit's Pointer Events for the resulting JS-side
-    /// event will report `pointerType: "mouse"` regardless of
-    /// `event.device`.
-    ///
-    /// What works:
-    /// - Hover / move / press / release / leave events flow through
-    ///   to the WebView, drive Pointer Events on the JS side, and
-    ///   trigger CSS `:hover` / `:active` and JS pointer handlers.
-    /// - The `point` coordinates use the same physical-pixel,
-    ///   webview-local origin as `send_mouse_input`.
-    /// - Modifier-key state from `event.virtual_keys` is passed
-    ///   through.
-    ///
-    /// What doesn't:
-    /// - Multi-touch tracking via `pointer_id` (AppKit synthesizes
-    ///   one cursor; multiple simultaneous pointers can't be
-    ///   represented).
-    /// - Pen pressure / tilt — synthesized events don't carry
-    ///   tablet metadata. Real tablet hardware drivers deliver
-    ///   actual `NSEventTypeTabletPoint` events through the
-    ///   responder chain in overlay mode; the producer doesn't
-    ///   need to (and can't usefully) re-synthesize them.
     fn send_pointer_input(&mut self, event: PointerInput) -> Result<(), WebSurfaceError> {
-        // We treat all pointer devices uniformly; the tabletPoint
-        // path on macOS doesn't accept synthesized events with
-        // pressure metadata, and we'd lose information either way.
         let _ = event.device;
         let _ = event.pointer_id;
         let _ = event.pressure;
@@ -756,14 +584,9 @@ impl WebSurfaceProducer for WkWebViewProducer {
             PointerEventKind::Update | PointerEventKind::Enter => MouseEventKind::Move,
             PointerEventKind::Leave => MouseEventKind::Leave,
             PointerEventKind::CaptureChanged => {
-                // No AppKit analog; treat as a no-op (the host
-                // already knows its pointer-capture changed).
                 return Ok(());
             },
         };
-        // Touch-style "primary button held" state during dragging:
-        // pen / touch interactions inherently have a single button,
-        // so we set `left_button` for Down → Up transitions.
         let mut virtual_keys = MouseVirtualKeys::default();
         if matches!(
             event.kind,
@@ -787,8 +610,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
                 "resize must be called on the main thread".into(),
             ));
         }
-        // Clear any pending DPI-change flag — we're explicitly
-        // re-applying size here.
         self.dpi_pending
             .store(false, std::sync::atomic::Ordering::Release);
         self.resize_internal(size)
@@ -804,9 +625,6 @@ impl WebSurfaceProducer for WkWebViewProducer {
         let ns_origin = NSPoint::new(f64::from(x) / scale, f64::from(y) / scale);
         self.webview().setFrameOrigin(ns_origin);
         self.config.offset = (x, y);
-        // Webview moved → SCK source rect now points at the wrong
-        // window region. Push a fresh configuration so the next
-        // captured frame samples the new webview position.
         self.update_capture_for_layout_change();
         Ok(())
     }

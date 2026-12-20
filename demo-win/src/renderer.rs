@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use std::sync::Arc;
 
 use scrying::{
@@ -51,14 +45,6 @@ pub(crate) struct WebViewRenderer {
     bind_group: wgpu::BindGroup,
     importer: WgpuTextureImporter,
     pub(crate) captured: CapturedComposition,
-    /// Tiny destination buffer for a 1x1 `copy_texture_to_buffer` issued
-    /// each render. The copy itself is throwaway - the point is to force
-    /// wgpu to emit a `SHADER_RESOURCE -> COPY_SRC -> SHADER_RESOURCE`
-    /// transition barrier on the imported texture, which on D3D12 flushes
-    /// shader caches that would otherwise hold the producer's first
-    /// captured frame indefinitely. Without this the wgpu render goes
-    /// stale even while the producer continuously `CopyResource`s into
-    /// the same shared D3D11 texture.
     cache_flush_buffer: wgpu::Buffer,
     frames_imported: u64,
     frames_polled: u64,
@@ -68,18 +54,8 @@ pub(crate) struct WebViewRenderer {
     consecutive_empty_polls: u32,
     capture_restarts: u64,
     last_metric_log: std::time::Instant,
-    /// Pending producer resize, deferred until the user stops dragging.
-    /// Stores the most recent target window size and the time of the last
-    /// `Resized` event. We apply the producer rebuild only after a quiet
-    /// period - `producer.resize` + `start_capture` together cost ~300ms,
-    /// which would wedge the Win32 modal resize loop if run synchronously
-    /// per-event during a drag.
     pending_producer_resize: Option<(winit::dpi::PhysicalSize<u32>, std::time::Instant)>,
     last_committed_capture_size: winit::dpi::PhysicalSize<u32>,
-    /// Last (width, height) actually passed to `surface.configure`.
-    /// Tracked separately from `surface_config.width/height` so we can
-    /// notice when the resize handler updated the desired size and lazily
-    /// reconfigure on the next render.
     configured_surface_size: (u32, u32),
     transfer_test: bool,
     transfer_test_complete: bool,
@@ -107,7 +83,6 @@ impl WebViewRenderer {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
-            // wgpu 30 limit bucketing, off to keep the adapter's real limits.
             apply_limit_buckets: false,
         }))
         .map_err(|error| format!("renderer adapter request failed: {error}"))?;
@@ -125,7 +100,6 @@ impl WebViewRenderer {
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode: wgpu::PresentMode::Fifo,
-            // wgpu 30 made surface color space explicit; Auto keeps pre-30 behavior.
             color_space: wgpu::SurfaceColorSpace::Auto,
             desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0],
@@ -517,7 +491,6 @@ impl WebViewRenderer {
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         self.window.pre_present_notify();
-        // wgpu 30 moved presentation from SurfaceTexture to Queue.
         self.queue.present(frame);
         Ok(())
     }

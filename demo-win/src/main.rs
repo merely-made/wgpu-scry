@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Minimal winit + wgpu host probe for scrying system-webview texture interop.
-
 #[cfg(target_os = "windows")]
 mod gpu;
 #[cfg(target_os = "windows")]
@@ -250,14 +242,8 @@ struct AppState {
     _queue: wgpu::Queue,
     #[cfg(target_os = "windows")]
     renderer: Option<WebViewRenderer>,
-    /// Last reported cursor position in physical pixels (host window
-    /// coordinates). Used to map mouse input into composition-WebView
-    /// space.
     cursor: Option<winit::dpi::PhysicalPosition<f64>>,
-    /// Bitmask of currently-held mouse buttons, in the layout
-    /// `MouseVirtualKeys` expects.
     mouse_buttons: scrying::MouseVirtualKeys,
-    /// Bitmask of currently-held modifier keys (Ctrl / Shift).
     modifiers: scrying::MouseVirtualKeys,
     text_input_active: bool,
     text_input_state: Option<scrying::TextInputState>,
@@ -423,9 +409,6 @@ impl ApplicationHandler for App {
                         _ => return,
                     };
                     if state.multi_pane.is_some() {
-                        // Multi-pane: route the click to whichever pane's rect
-                        // contains the cursor; `forward_mouse` does the
-                        // per-pane `move_focus` on press itself.
                         if let Some(cursor) = state.cursor {
                             let virtual_keys = multi_pane_virtual_keys(state);
                             if let Some(session) = state.multi_pane.as_mut() {
@@ -434,8 +417,6 @@ impl ApplicationHandler for App {
                         }
                     } else {
                         if pressed {
-                            // Click into the composition WebView region also
-                            // hands keyboard focus to it.
                             if let (Some(pos), Some(renderer)) =
                                 (state.cursor, state.renderer.as_mut())
                                 && composition_contains(pos, state.window.inner_size())
@@ -456,7 +437,6 @@ impl ApplicationHandler for App {
                 if let Some(state) = self.state.as_mut() {
                     let (kind, mouse_data) = match delta {
                         MouseScrollDelta::LineDelta(x, y) => {
-                            // 120 units == one wheel notch, per the Win32 convention.
                             if y.abs() >= x.abs() {
                                 (scrying::MouseEventKind::Wheel, (y * 120.0) as i32)
                             } else {
@@ -593,8 +573,6 @@ impl AppState {
     }
 
     fn new(event_loop: &ActiveEventLoop, cli: &Cli) -> Result<Self, Box<dyn std::error::Error>> {
-        // Multi-pane mode lays out N panes side by side, so it wants a wider
-        // window than the single-pane default.
         let initial_inner_size = if cli.multi_pane_input_test {
             winit::dpi::PhysicalSize::new(1280, 720)
         } else {
@@ -630,9 +608,6 @@ impl AppState {
         #[cfg(target_os = "windows")]
         run_windows_shared_texture_probe(&window, &host)?;
 
-        // WebView2 imported textures always use an explicit D3D12 fence. A
-        // producer-side keyed mutex cannot establish when the host GPU has
-        // finished sampling a reused texture.
         #[cfg(target_os = "windows")]
         let fence_synchronizer = Arc::new(Dx12FenceSynchronizer::new(&host)?);
         #[cfg(target_os = "windows")]
@@ -712,9 +687,6 @@ impl AppState {
     }
 }
 
-/// Build the `MouseVirtualKeys` mask for a multi-pane mouse event from the
-/// host's tracked modifier and button state — mirrors the inline construction
-/// in `probe::forward_mouse_to_composition` for the single-pane path.
 #[cfg(target_os = "windows")]
 fn multi_pane_virtual_keys(state: &AppState) -> scrying::MouseVirtualKeys {
     let mut virtual_keys = state.modifiers;
@@ -730,9 +702,6 @@ fn forward_ime_to_composition(
     ime: Ime,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !state.text_input_active {
-        // Surfacing this is load-bearing for the manual real-IME run: if the
-        // host window receives WM_IME_COMPOSITION before TextInputFocused has
-        // fired, we silently drop the composition.
         println!("[ime] dropped (no text-input focus): {ime:?}");
         return Ok(());
     }
@@ -800,10 +769,6 @@ fn utf16_units_for_byte_index(text: &str, byte_index: usize) -> i32 {
     text[..boundary].encode_utf16().count() as i32
 }
 
-// Bounded producer dimensions used by smokes that assert against fixed
-// coordinates (textarea caret bounds, profile multi-view layout,
-// capture-test resize cycles). Interactive runs size the producer to the
-// host window; see `run_platform_composition_visual_probe`.
 #[cfg(target_os = "windows")]
 const SMOKE_PROBE_X: f32 = 450.0;
 #[cfg(target_os = "windows")]
@@ -854,11 +819,6 @@ fn browser_test_html(label: &str) -> String {
     )
 }
 
-/// Half the window's width and full height for the WebView capture target.
-/// Pairs with the demo's right-half overlay layout: the live composition
-/// visual sits on the right, and the wgpu surface fills the whole window
-/// behind it with the captured texture stretched, so resize keeps the two
-/// in sync.
 #[cfg(target_os = "windows")]
 fn capture_size_for_window(
     window_size: winit::dpi::PhysicalSize<u32>,
@@ -868,9 +828,6 @@ fn capture_size_for_window(
     winit::dpi::PhysicalSize::new(w, h)
 }
 
-/// Top-left of the WinComp overlay relative to the parent window. Pairs with
-/// `capture_size_for_window`: pin the right-half overlay flush against the
-/// window's right edge so it tracks the intended layout as the window resizes.
 #[cfg(target_os = "windows")]
 fn capture_offset_for_window(window_size: winit::dpi::PhysicalSize<u32>) -> (f32, f32) {
     let capture = capture_size_for_window(window_size);

@@ -1,10 +1,3 @@
-"""Sample a changing-page Scry demo for ten minutes (requires psutil).
-
-Example: python leak_stress.py --report win.json -- demo-win --stress-test
-For a macOS LaunchServices wrapper, pass --app-log FILE and redirect the
-bundle's stdout there. The app must print SCRY_STRESS_PID=<pid> at startup.
-Use a new report path for each attempt, including failed runs.
-"""
 import argparse
 from collections import deque
 import json
@@ -18,6 +11,14 @@ import tempfile
 import time
 
 import psutil
+
+CLI_DESCRIPTION = """Sample a changing-page Scry demo for ten minutes (requires psutil).
+
+Example: python leak_stress.py --report win.json -- demo-win --stress-test
+For a macOS LaunchServices wrapper, pass --app-log FILE and redirect the
+bundle's stdout there. The app must print SCRY_STRESS_PID=<pid> at startup.
+Use a new report path for each attempt, including failed runs.
+"""
 
 
 def sample(root, elapsed, frames):
@@ -48,8 +49,6 @@ def sample(root, elapsed, frames):
 
 
 def trend(samples):
-    # Compare medians of two full minutes after the initial warm-up, rather
-    # than mistaking a single allocation or a process restart for a leak.
     if not samples:
         return {}
     start = samples[0]["at_seconds"]
@@ -125,7 +124,6 @@ def observe(args, result, log, output, report):
                 break
             if child.poll() is not None and (not args.app_log or child.returncode != 0 or
                                              (root is not None and not running)):
-                # Give a just-flushed final line one more read.
                 if log.tell() < Path(log.name).stat().st_size:
                     continue
                 break
@@ -160,7 +158,7 @@ def observe(args, result, log, output, report):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=CLI_DESCRIPTION)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--app-log", type=Path)
     parser.add_argument("--seconds", type=int, default=600, help="shorter runs are diagnostic only")

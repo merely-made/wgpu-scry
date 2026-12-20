@@ -1,17 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Interactive multi-pane diagnostic for the bridge-months question: "does
-//! real user keyboard work when scrying hosts multiple WebViews under one OS
-//! window?" Plan 2 / Phase A: N producers share one `CompositionRoot` (one
-//! `DesktopWindowTarget` per HWND), each in its own pane container visual —
-//! the no-overlay composition model, no wrapper child HWNDs. This mode lets a
-//! human click each pane and type to see whether DOM key / input events fire
-//! on the focused pane.
-
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
@@ -19,10 +5,6 @@ use windows::Win32::System::WinRT::{
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 
 const PANE_COUNT: usize = 2;
-/// Outer margin and inter-pane gap, in physical pixels. Pane width/height are
-/// derived from the actual window `inner_size()` so the WebView lays out at
-/// `physical / monitor_scale` CSS pixels with room to spare — no hardcoded
-/// physical sizes that go too narrow on a HiDPI display.
 const PANE_MARGIN: u32 = 16;
 const PANE_GAP: u32 = 16;
 
@@ -35,8 +17,6 @@ pub(crate) struct MultiPaneSession {
 struct Pane {
     index: usize,
     producer: scrying::PlatformWebSurfaceProducer,
-    /// Pane rect in physical pixels relative to the parent HWND client area —
-    /// used by mouse routing to decide which producer a click goes to.
     rect: PaneRect,
 }
 
@@ -73,11 +53,6 @@ impl MultiPaneSession {
         }
         .ok();
 
-        // Plan 2 / Phase A: one shared CompositionRoot (one DesktopWindowTarget
-        // on the winit HWND), N producers attached to it via `new_attached`,
-        // each in its own pane container visual positioned by `with_offset`.
-        // This is the no-overlay multi-pane composition model — no wrapper
-        // child HWNDs.
         let composition_root =
             unsafe { scrying::PlatformCompositionRoot::new(parent_hwnd.0 as *mut _)? };
         println!(
@@ -85,9 +60,6 @@ impl MultiPaneSession {
             parent_hwnd.0 as usize
         );
 
-        // Auto-fit panes to the real window size (physical px). Working from
-        // `inner_size()` keeps the sizing DPI-correct by construction — the
-        // single-pane path uses the same trick via `capture_size_for_window`.
         let columns = PANE_COUNT as u32;
         let total_gap = PANE_MARGIN * 2 + PANE_GAP * (columns - 1);
         let pane_width = window_size
@@ -137,11 +109,6 @@ impl MultiPaneSession {
         })
     }
 
-    /// Route a mouse event to whichever pane's rect contains `cursor`
-    /// (physical px, window-client-relative). Forwards `send_mouse_input` with
-    /// pane-local coordinates; on a button press, also `move_focus`es that
-    /// pane's producer so it takes keyboard focus — the click-to-focus the
-    /// single-pane path does, but per-pane.
     pub(crate) fn forward_mouse(
         &mut self,
         cursor: PhysicalPosition<f64>,

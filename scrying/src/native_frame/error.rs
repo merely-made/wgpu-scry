@@ -1,15 +1,8 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use thiserror::Error;
 
 use crate::FrameTransfer;
 use crate::native_frame::sync::SyncMechanism;
 
-/// Why a particular interop path is not available.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum UnsupportedReason {
@@ -19,7 +12,6 @@ pub enum UnsupportedReason {
     NativeImportNotYetImplemented,
 }
 
-/// Errors that can occur during frame import or synchronization.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum InteropError {

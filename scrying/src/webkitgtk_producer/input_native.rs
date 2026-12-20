@@ -1,31 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Native `GdkEvent` synthesis + dispatch via `gtk_main_do_event`.
-//!
-//! Closes the `isTrusted` gap that the JS-event path
-//! ([`super::input`]) cannot — synthesized DOM events that arrive
-//! through WebKit's normal input pipeline have `event.isTrusted ===
-//! true`, fire native click side-effects, and let IME / shortcut
-//! gating work.
-//!
-//! The WebKitWebView is hosted inside a producer-owned
-//! `GtkOffscreenWindow`. Its `GdkWindow` is realized once
-//! `show_all` runs, even though the window is never on screen, so
-//! `gtk_main_do_event` can route events to it via the standard GTK
-//! routing path.
-//!
-//! ## Refcount discipline
-//!
-//! `gdk_event_free` walks owned fields (window, device) and unrefs
-//! them. We ref-bump before assigning so the producer's
-//! `widget.window()` / `seat.pointer()` references survive the event
-//! drop. Done via `g_object_ref` on the raw pointer between
-//! `to_glib_none()` and the struct assignment.
-
 use gdk::ffi as gdk_sys;
 use gdk::prelude::*;
 use gdk::{Display, EventType, ModifierType};
@@ -37,8 +9,6 @@ use crate::{
     PointerEventKind, PointerInput, WebSurfaceError,
 };
 
-/// Synthesize + dispatch a [`MouseInput`] as a native `GdkEvent` so
-/// pages observe `event.isTrusted === true`.
 pub(crate) fn dispatch_mouse(webview: &WebView, input: MouseInput) -> Result<(), WebSurfaceError> {
     let ctx = NativeDispatchContext::for_webview(webview)?;
     let state = modifier_flags_from_vk(&input.virtual_keys);
@@ -46,10 +16,6 @@ pub(crate) fn dispatch_mouse(webview: &WebView, input: MouseInput) -> Result<(),
     let (x, y) = (input.point.0 as f64, input.point.1 as f64);
 
     let mut event = build_mouse_event(input, &ctx, state, time, x, y)?;
-    // `gdk_event_set_device` handles every event-type-specific
-    // device-storage detail (some types carry it inline, some in a
-    // private side table) — preferred over poking the raw struct
-    // fields directly.
     if let Some(device) = ctx.device.as_ref() {
         event.set_device(Some(device));
     }
@@ -153,16 +119,10 @@ fn build_mouse_event(
     }
 }
 
-/// Pointer events go through GDK's touch path. We map our
-/// [`PointerInput`] onto `MotionNotify` / `ButtonPress` /
-/// `ButtonRelease` for now — true `EventTouch` requires per-sequence
-/// tracking we don't carry yet.
 pub(crate) fn dispatch_pointer(
     webview: &WebView,
     input: PointerInput,
 ) -> Result<(), WebSurfaceError> {
-    // Re-route through the mouse path: pointer kind → mouse kind,
-    // with the same coordinate / button / state plumbing.
     let kind = match input.kind {
         PointerEventKind::Down | PointerEventKind::Activate => match input.device {
             PointerDevice::Touch | PointerDevice::Pen | PointerDevice::Mouse => {
@@ -173,7 +133,7 @@ pub(crate) fn dispatch_pointer(
         PointerEventKind::Update => MouseEventKind::Move,
         PointerEventKind::Enter => MouseEventKind::Move,
         PointerEventKind::Leave => MouseEventKind::Leave,
-        PointerEventKind::CaptureChanged => return Ok(()), // no-op
+        PointerEventKind::CaptureChanged => return Ok(()),
     };
     dispatch_mouse(
         webview,
@@ -186,7 +146,6 @@ pub(crate) fn dispatch_pointer(
     )
 }
 
-/// Synthesize + dispatch a [`KeyboardInput`] as a `GdkEventKey`.
 pub(crate) fn dispatch_keyboard(
     webview: &WebView,
     input: KeyboardInput,
@@ -223,17 +182,12 @@ pub(crate) fn dispatch_keyboard(
     Ok(())
 }
 
-/// Move keyboard focus into the WebView via the GTK widget hierarchy.
 pub(crate) fn focus(webview: &WebView) -> Result<(), WebSurfaceError> {
     use gtk::prelude::WidgetExt;
     webview.grab_focus();
     Ok(())
 }
 
-/// Pre-resolved handles needed for a single event dispatch — looked
-/// up once per call so a missing `WebView::window()` (unrealized) or
-/// missing pointer device surfaces as a typed error rather than a
-/// segfault from null-FFI.
 struct NativeDispatchContext {
     window: gdk::Window,
     device: Option<gdk::Device>,
@@ -252,12 +206,8 @@ impl NativeDispatchContext {
     }
 }
 
-/// Ref-bump the GdkWindow pointer and store into the event field.
-/// `gdk_event_free` will eventually unref it when the event drops.
 fn assign_window_ref(slot: &mut *mut gdk_sys::GdkWindow, ctx: &NativeDispatchContext) {
     let ptr: *mut gdk_sys::GdkWindow = ctx.window.to_glib_none().0;
-    // SAFETY: `ptr` comes from the live GdkWindow in `ctx`; the added reference is
-    // the one `gdk_event_free` releases with the event.
     unsafe {
         glib::gobject_ffi::g_object_ref(ptr as *mut _);
         *slot = ptr;
@@ -339,23 +289,14 @@ fn modifier_flags_from_kb(input: &KeyboardInput) -> ModifierType {
     m
 }
 
-/// Map a [`KeyboardInput`] to a GDK keysym. Primary source is the
-/// character payload (best for ASCII / Latin / Unicode key labels);
-/// falls back to interpreting `virtual_key_code` as the X11 keycode
-/// the host already produced, and finally a sentinel `VoidSymbol` if
-/// the character is empty.
 fn keyval_from_input(input: &KeyboardInput) -> u32 {
     if let Some(c) = input.characters.chars().next() {
-        // SAFETY: converts a code point by value; no pointers are passed.
         let keyval = unsafe { gdk_sys::gdk_unicode_to_keyval(c as u32) };
         if keyval != 0xFFFFFF
-        /* GDK_KEY_VoidSymbol */
         {
             return keyval;
         }
     }
-    // If unicode mapping failed, treat virtual_key_code as a keysym
-    // directly (some hosts feed keysyms in this slot).
     if input.virtual_key_code != 0 {
         return input.virtual_key_code;
     }

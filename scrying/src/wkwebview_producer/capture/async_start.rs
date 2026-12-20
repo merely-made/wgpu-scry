@@ -1,17 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Non-blocking start variant: kicks off the
-//! `SCShareableContent` → `SCContentFilter` → `SCStream` chain via
-//! completion blocks and returns immediately. The consumer polls
-//! [`super::super::WkWebViewProducer::capture_status`] (typically
-//! each frame from a host event-loop callback) to observe progression
-//! and to install the `CaptureState` into the producer once the
-//! stream is live.
-
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
@@ -38,27 +24,10 @@ use super::{
 };
 
 impl WkWebViewProducer {
-    /// Non-blocking variant of [`Self::start_capture`]. Kicks off the
-    /// SCShareableContent → SCContentFilter → SCStream chain via
-    /// completion blocks and returns immediately. The consumer polls
-    /// [`Self::capture_status`] (typically each frame from a host
-    /// event-loop callback) to observe progression and to install
-    /// the `CaptureState` into the producer once the stream is live.
-    ///
-    /// Use this in preference to the blocking variant whenever
-    /// `start_capture` would be called from a host event-loop
-    /// callback (e.g. winit's `resumed` / `window_event`) — pumping
-    /// the main `NSRunLoop` from inside such a callback re-enters
-    /// the host's dispatch and panics.
-    ///
-    /// Idempotent: returns `Ok(())` if a capture is already live or
-    /// in progress.
     pub fn start_capture_async(&mut self, host: HostWgpuContext) -> Result<(), WebSurfaceError> {
         if self.capture.is_some() {
             return Ok(());
         }
-        // Reset / advance the state machine. If we're already in
-        // Starting, return without restarting.
         {
             let p = self
                 .pending_capture
@@ -82,8 +51,6 @@ impl WkWebViewProducer {
         }
 
         let metal_device: Retained<ProtocolObject<dyn MTLDevice>> =
-            // SAFETY: the HAL device is borrowed only to retain its MTLDevice, which wgpu
-            // keeps alive for the host's lifetime.
             unsafe { crate::wgpu_compat::metal_device(&host.device) }.ok_or_else(|| {
                 WebSurfaceError::Platform("host wgpu device is not on the Metal backend".into())
             })?;
@@ -100,17 +67,8 @@ impl WkWebViewProducer {
             ));
         }
         let target_id = target_window_number as u32;
-        // Capture at native window pixel resolution; per-frame
-        // crop happens in `try_acquire_frame`. WKWebView /
-        // NSWindow are MainThreadOnly so we compute this on the
-        // main thread now, before the SCK completion block
-        // (which fires on a background queue).
         let window_pixel_size = host_window_pixel_size(&host_window);
 
-        // Allocate the command queue for the per-frame blit and
-        // the shared event we'll signal from each blit's command
-        // buffer on the main thread. The concrete resource bundle
-        // ferries them across to SCK's completion queue.
         let command_queue = metal_device.newCommandQueue().ok_or_else(|| {
             WebSurfaceError::Platform("MTLDevice::newCommandQueue returned nil".into())
         })?;
@@ -130,16 +88,11 @@ impl WkWebViewProducer {
             command_queue,
             shared_event,
         };
-        // ColorPipeline is `Copy` and trivially Send; fold it
-        // into the block so SCK's background-queue completion
-        // doesn't need to reach back into `self`.
         let color_pipeline = self.config.color_pipeline;
 
         let outer_block =
             RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
                 if !err.is_null() {
-                    // SAFETY: WebKit passes this object non-null (checked above where it may be nil)
-                    // and live for the duration of the completion block.
                     let msg = unsafe { (*err).localizedDescription().to_string() };
                     write_pending(
                         &pending,
@@ -154,8 +107,6 @@ impl WkWebViewProducer {
                     );
                     return;
                 };
-                // SAFETY: SCK hands us a +0 borrow; retain to keep
-                // it alive across the rest of the block.
                 let content: Retained<SCShareableContent> =
                     match unsafe { Retained::retain(non_null.as_ptr()) } {
                         Some(c) => c,
@@ -170,14 +121,10 @@ impl WkWebViewProducer {
                         }
                     };
 
-                // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-                // objc2 marks it unsafe because the framework contract is unchecked.
                 let windows: Retained<NSArray<SCWindow>> = unsafe { content.windows() };
                 let mut matched: Option<Retained<SCWindow>> = None;
                 for i in 0..windows.count() {
                     let window = windows.objectAtIndex(i);
-                    // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-                    // objc2 marks it unsafe because the framework contract is unchecked.
                     if unsafe { window.windowID() } == target_id {
                         matched = Some(window);
                         break;
@@ -196,11 +143,6 @@ impl WkWebViewProducer {
                     }
                 };
 
-                // Build the SCK pipeline. None of these classes are
-                // MainThreadOnly so this is fine on the SCK private
-                // queue.
-                // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-                // objc2 marks it unsafe because the framework contract is unchecked.
                 let filter = unsafe {
                     SCContentFilter::initWithDesktopIndependentWindow(
                         SCContentFilter::alloc(),
@@ -210,8 +152,6 @@ impl WkWebViewProducer {
                 let stream_config = make_stream_configuration(window_pixel_size, color_pipeline);
                 let stream_error = Arc::new(Mutex::new(None::<String>));
                 let error_delegate = StreamErrorDelegate::new(Arc::clone(&stream_error));
-                // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-                // objc2 marks it unsafe because the framework contract is unchecked.
                 let stream = unsafe {
                     SCStream::initWithFilter_configuration_delegate(
                         SCStream::alloc(),
@@ -230,8 +170,6 @@ impl WkWebViewProducer {
                     Arc::clone(&diagnostics),
                 );
                 let sample_queue = DispatchQueue::new("scrying.wkwebview.sck-sample", None);
-                // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-                // objc2 marks it unsafe because the framework contract is unchecked.
                 if let Err(e) = unsafe {
                     stream.addStreamOutput_type_sampleHandlerQueue_error(
                         ProtocolObject::from_ref(&*output_delegate),
@@ -249,7 +187,6 @@ impl WkWebViewProducer {
                     return;
                 }
 
-                // Capture the assembled state into the inner block.
                 let metal_device = metal_resources.metal_device.clone();
                 let command_queue = metal_resources.command_queue.clone();
                 let shared_event = metal_resources.shared_event.clone();
@@ -277,8 +214,6 @@ impl WkWebViewProducer {
 
                 let inner_block = RcBlock::new(move |err: *mut NSError| {
                     if !err.is_null() {
-                        // SAFETY: WebKit passes this object non-null (checked above where it may be nil)
-                        // and live for the duration of the completion block.
                         let msg = unsafe { (*err).localizedDescription().to_string() };
                         write_pending(
                             &pending_inner,
@@ -312,29 +247,17 @@ impl WkWebViewProducer {
                         PendingCaptureSlot::Ready(CaptureStateForMainThread(cap)),
                     );
                 });
-                // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-                // objc2 marks it unsafe because the framework contract is unchecked.
                 unsafe {
                     stream.startCaptureWithCompletionHandler(Some(&inner_block));
                 }
             });
 
-        // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-        // objc2 marks it unsafe because the framework contract is unchecked.
         unsafe {
             SCShareableContent::getShareableContentWithCompletionHandler(&outer_block);
         }
         Ok(())
     }
 
-    /// Poll the async capture state machine. Returns the current
-    /// [`CaptureStatus`]. When status is `Live`, the producer's
-    /// `self.capture` slot is filled and `try_acquire_frame` /
-    /// `acquire_frame` start emitting `Native` frames.
-    ///
-    /// Call this from a host event-loop callback after
-    /// [`Self::start_capture_async`]. Idempotent — once `Live` it
-    /// keeps returning `Live`.
     pub fn capture_status(&mut self) -> CaptureStatus {
         if self.capture.is_some() {
             return CaptureStatus::Live;
@@ -365,23 +288,6 @@ impl WkWebViewProducer {
         }
     }
 
-    /// Strong reference to the `MTLSharedEvent` the producer
-    /// signals at after each per-frame Metal blit. Returns `None`
-    /// when no capture is active. Consumers that opt in to
-    /// explicit-event synchronization (i.e. respect
-    /// `MetalTextureRef::producer_sync ==
-    /// SyncMechanism::ExplicitMetalEvent`) call this once after
-    /// `start_capture` resolves, then encode
-    /// `MTLCommandBuffer::encodeWaitForEvent:value:` against the
-    /// returned event with each frame's
-    /// `MetalTextureRef::signal_value` before sampling.
-    ///
-    /// On Apple silicon the IOSurface coherence story makes this
-    /// optional — implicit synchronization already covers
-    /// correctness. Use this when interleaving the producer's
-    /// blit with non-wgpu Metal queues, or when wiring a custom
-    /// `InteropSynchronizer` that needs to insert an explicit
-    /// wait fence.
     pub fn metal_shared_event(
         &self,
     ) -> Option<Retained<ProtocolObject<dyn objc2_metal::MTLSharedEvent>>> {
@@ -390,16 +296,6 @@ impl WkWebViewProducer {
             .map(|capture| capture.shared_event.clone())
     }
 
-    /// Snapshot the live ScreenCaptureKit pipeline counters. Returns
-    /// [`CaptureMetrics::default`] (all zeros) if no capture is
-    /// active. The two counters are atomic and safe to call from any
-    /// thread, but in practice consumers poll from the same main
-    /// thread that drives [`Self::try_acquire_frame`].
-    ///
-    /// Useful for diagnosing the SCK push cadence: SCK delivers when
-    /// the captured window recomposites and aggressively throttles
-    /// on a static page, so a low `samples_received` rate is not a
-    /// scrying bug but an Apple-side energy optimisation.
     pub fn capture_metrics(&self) -> CaptureMetrics {
         let Some(capture) = self.capture.as_ref() else {
             return CaptureMetrics::default();
@@ -414,12 +310,6 @@ impl WkWebViewProducer {
         }
     }
 
-    /// Snapshot the pre-import `Ok(None)` reasons for the live capture
-    /// stream. This diagnostic surface does not alter acquisition behavior.
-    ///
-    /// Returns [`super::CaptureDiagnostics::default`] when capture has not
-    /// started. The counters are safe to inspect from any thread, although
-    /// the producer increments them on its main-thread acquisition path.
     pub fn capture_diagnostics(&self) -> super::CaptureDiagnostics {
         let Some(capture) = self.capture.as_ref() else {
             return super::CaptureDiagnostics::default();
@@ -439,8 +329,6 @@ impl WkWebViewProducer {
         self.capabilities.preferred_mode = WebSurfaceMode::ImportedTexture;
         self.capabilities.imported_texture = crate::native_frame::CapabilityStatus::Supported;
         self.capabilities.reason = "WkWebViewProducer slice B: ScreenCaptureKit → IOSurface → MetalTextureRef capture is live; consumer should render the imported texture each frame.";
-        // Advance the slot to "consumed" so subsequent polls don't
-        // re-promote the same state.
         if let Ok(mut p) = self.pending_capture.lock() {
             *p = PendingCaptureSlot::Idle;
         }

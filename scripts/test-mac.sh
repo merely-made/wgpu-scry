@@ -1,41 +1,4 @@
 #!/usr/bin/env bash
-# Run every demo-mac integration-test mode in sequence, propagate
-# their per-mode exit codes (each test mode now exits 1 on FAIL),
-# and surface an aggregate PASS/FAIL summary plus a nonzero exit
-# code if any mode fails. Designed for CI and for "did the refactor
-# break anything?" smoke runs.
-#
-# Each mode is wrapped in a wall-clock alarm via perl(1) — internal
-# step deadlines (typically 5s per step) should keep the process
-# under the alarm even on a slow runner, but the alarm guarantees
-# no test mode can hang the whole suite. The alarm executes the built
-# demo directly, so it owns the process that must be terminated.
-#
-# Each \`--*-test\` mode runs headless by default (no visible window,
-# `NSApplicationActivationPolicyProhibited` so the developer's
-# frontmost app keeps focus and no Dock icon flashes), so this
-# script is safe to run while you're working on something else.
-# To watch a failing test in real time, run the failing mode
-# manually with \`--visible\`:
-#     cargo run -p demo-mac -- --interaction-state-test --visible
-#
-# Requires:
-#   - cargo on PATH
-#   - a logged-in macOS user session (the AppKit run loop still
-#     needs a WindowServer connection even for hidden windows)
-#
-# ScreenCaptureKit is intentionally a separate hardware suite because macOS
-# must grant Screen Recording permission to the generated app ahead of time.
-# By default the app is ad-hoc signed with an explicit stable designated
-# requirement, so the grant survives rebuilds without giving a background
-# runner access to a private signing key. Set SCRY_MAC_CODESIGN_IDENTITY to use
-# a provisioned Developer ID/Apple Development identity instead:
-#     CAPTURE=1 bash scripts/test-mac.sh
-# Self-hosted hardware runners should also make the AppKit tests visible. This
-# makes the script wrap the built binary in a stable .app and use
-# LaunchServices, because a binary spawned directly from the runner's idle
-# process context does not reliably advance WKWebView or ScreenCaptureKit:
-#     VISIBLE=1 CAPTURE=1 bash scripts/test-mac.sh
 
 set -uo pipefail
 
@@ -46,21 +9,13 @@ fi
 
 cd "$(dirname "$0")/.."
 
-# ScreenCaptureKit can keep delivering status-only samples when a logged-in
-# runner's display has idled, even though AppKit and WKWebView still advance.
-# Mark the session active and hold display/system idle sleep for the lifetime
-# of the capture suite. Keep ordinary, non-capture developer runs unchanged.
 if [[ "${CAPTURE:-0}" = "1" ]] && command -v caffeinate >/dev/null 2>&1; then
     caffeinate -u -t 5 &
-    # Match the registry-only harness that produced the release receipt: give
-    # WindowServer time to wake before starting the display/system hold.
     sleep 2
     caffeinate -dims -w $$ &
     echo "==> ScreenCaptureKit display-awake hold active"
 fi
 
-# Per-mode wall-clock cap. The internal step deadlines fail any
-# stuck step in 5s, so 60s is plenty for a healthy run.
 if [[ "${STRESS:-0}" = "1" ]]; then
     TIMEOUT="${TIMEOUT:-660}"
 else
@@ -86,16 +41,12 @@ if [[ "${CAPTURE:-0}" = "1" && "${STRESS:-0}" != "1" ]]; then
     MODES+=(--capture-test --capture-test+resize)
 fi
 
-# Optional diagnosis is a separate bounded two-mode run. Preserve the default
-# battery and its original fixture; activity probes can affect scheduling.
 if [[ "${CAPTURE_ACTIVITY:-0}" = "1" && "${STRESS:-0}" != "1" ]]; then
     MODES=(--capture-test --capture-test+resize)
 fi
 
-# Build once so each `cargo run` invocation skips compile overhead.
 echo "==> building demo-mac"
 if ! cargo build -q -p demo-mac; then
-    # A failed rebuild must not run a leftover binary as source qualification.
     exit 1
 fi
 
@@ -191,8 +142,6 @@ run_mode() {
         data_root="$PWD/$data_root"
     fi
     open_args+=(--env "SCRY_DEMO_DATA_ROOT=$data_root")
-    # LaunchServices starts a fresh application environment. Forward the
-    # graphics and diagnostic knobs that matter to the demo explicitly.
     for key in $(compgen -e); do
         case "$key" in
             MTL_* | RUST_* | SCRY_* | WGPU_* | WEBKIT_*)
@@ -208,10 +157,6 @@ run_mode() {
         return $rc
     fi
 
-    # `open -W` is not reliable on every self-hosted macOS release: the app
-    # can launch successfully while LaunchServices reports that it could not
-    # obtain a PID. Poll the exact bundle executable and its receipt instead.
-    # A completed mode always writes PASS or FAIL before exiting.
     deadline=$((SECONDS + TIMEOUT))
     launch_deadline=$((SECONDS + 5))
     saw_process=0
@@ -225,9 +170,6 @@ run_mode() {
         elif [[ $saw_process -eq 1 ]]; then
             return 0
         elif [[ $SECONDS -ge $launch_deadline && -s "$log" ]]; then
-            # A very short-lived process can fall between polls. Its complete
-            # redirected output is still enough for the caller to judge the
-            # required PASS receipt.
             return 0
         fi
         sleep 0.1
@@ -250,8 +192,6 @@ for mode in "${MODES[@]}"; do
     if [[ "${CAPTURE_ACTIVITY:-0}" = "1" ]]; then
         args+=(--capture-activity)
     fi
-    # The two-tabs gate is already visible by default and uses the absence of
-    # --visible to retain its bounded auto-exit deadline.
     if [[ "${VISIBLE:-0}" = "1" && "$mode" != "--two-tabs" ]]; then
         args+=(--visible)
     fi

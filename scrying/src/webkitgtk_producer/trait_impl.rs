@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! [`WebSurfaceProducer`] trait implementation for [`WebKitGtkProducer`].
-
 use std::time::Duration;
 
 use dpi::PhysicalSize;
@@ -38,10 +30,6 @@ impl WebSurfaceProducer for WebKitGtkProducer {
     }
 
     fn try_acquire_frame(&mut self) -> Result<Option<WebSurfaceFrame>, WebSurfaceError> {
-        // GTK's offscreen snapshot API is demand-driven and only exposes a
-        // blocking completion callback. Never invoke it from the render-loop
-        // polling path: a host that wants a CPU snapshot must call
-        // `acquire_frame` explicitly.
         Ok(None)
     }
 
@@ -152,10 +140,6 @@ impl WebSurfaceProducer for WebKitGtkProducer {
     }
 
     fn send_mouse_input(&mut self, event: MouseInput) -> Result<(), WebSurfaceError> {
-        // Primary: native `GdkEvent` dispatch (page handlers see
-        // `isTrusted = true`). Falls back to JS-event synthesis if
-        // the WebView's `GdkWindow` isn't realized yet — DOM event
-        // handlers still fire, just with `isTrusted = false`.
         match input_native::dispatch_mouse(&self.webview, event) {
             Ok(()) => Ok(()),
             Err(_) => {
@@ -190,18 +174,11 @@ impl WebSurfaceProducer for WebKitGtkProducer {
 
     fn move_focus(&mut self, _reason: FocusReason) -> Result<(), WebSurfaceError> {
         input_native::focus(&self.webview)?;
-        // Also nudge JS-side focus so `document.activeElement` is
-        // sensible even before the user has clicked anywhere.
         self.run_input_js(input::focus_page_js());
         Ok(())
     }
 
     fn send_drag_input(&mut self, event: DragInput) -> Result<(), WebSurfaceError> {
-        // JS-event synthesis only — native `GdkEventDND` needs a
-        // `GdkDragContext` from a real drag source that we can't
-        // fabricate cleanly. Drop handlers that read event types and
-        // coordinates still work; `event.dataTransfer.files` is empty
-        // because there's no real drag payload.
         self.run_input_js(&input::drag_event_js(event));
         Ok(())
     }
@@ -214,11 +191,6 @@ impl WebSurfaceProducer for WebKitGtkProducer {
         if let Some(zoom) = settings.zoom_factor {
             self.webview.set_zoom_level(zoom);
         }
-        // `WebKitWebView::settings()` returns `Option<Settings>`; in
-        // practice the view always has a `Settings` instance, but be
-        // defensive.
-        // Explicit trait dispatch: `gtk::WidgetExt::settings()` and
-        // `WebViewExt::settings()` both match — pick the WebKit one.
         if let Some(view_settings) = WebViewExt::settings(&self.webview) {
             if let Some(js_enabled) = settings.javascript_enabled {
                 view_settings.set_enable_javascript(js_enabled);
@@ -229,11 +201,6 @@ impl WebSurfaceProducer for WebKitGtkProducer {
             if let Some(ua) = settings.user_agent.as_deref() {
                 view_settings.set_user_agent(Some(ua));
             }
-            // `default_context_menus_enabled`, `builtin_accelerator_keys_enabled`,
-            // and `inactive_scheduling_policy` don't map onto
-            // WebKitGTK 4.1 settings cleanly — left silently
-            // unsupported for now (matches the trait contract:
-            // unsupported fields ignored).
         }
         Ok(())
     }
@@ -245,17 +212,12 @@ impl WebSurfaceProducer for WebKitGtkProducer {
              }}",
             script_message::escape_for_js(message)
         );
-        // `evaluate_javascript` supersedes `run_javascript` from
-        // WebKitGTK 2.40+; the `webkit2gtk` crate gates it on the
-        // `v2_40` feature, which we have enabled. Default world,
-        // no source-URI tagging — this is host-driven dispatch, not
-        // page code.
         self.webview.evaluate_javascript(
             &js,
             None,
             None,
             webkit2gtk::gio::Cancellable::NONE,
-            |_| { /* fire-and-forget — pages without listeners are not an error */ },
+            |_| { },
         );
         Ok(())
     }
@@ -265,13 +227,7 @@ impl WebSurfaceProducer for WebKitGtkProducer {
     }
 
     fn open_devtools_window(&mut self) -> Result<(), WebSurfaceError> {
-        // Explicit trait dispatch: `gtk::WidgetExt::settings()` and
-        // `WebViewExt::settings()` both match — pick the WebKit one.
         if let Some(view_settings) = WebViewExt::settings(&self.webview) {
-            // Inspector is gated on enable-developer-extras; toggle
-            // it on automatically so a host call to
-            // `open_devtools_window` Just Works without a prior
-            // `apply_settings({ devtools_enabled: Some(true) })`.
             view_settings.set_enable_developer_extras(true);
         }
         match self.webview.inspector() {
@@ -287,19 +243,6 @@ impl WebSurfaceProducer for WebKitGtkProducer {
 }
 
 impl WebKitGtkProducer {
-    /// Forward a string of committed text to the WebView one
-    /// character at a time, as a synthesized native key-down + key-up
-    /// pair per character. Each event flows through the Phase 2c
-    /// [`input_native`] path, so page handlers see
-    /// `event.isTrusted = true` and the engine's IM context receives
-    /// the input through its normal pipeline.
-    ///
-    /// Use case: the host has a real OS IME (winit's `Ime::Commit`,
-    /// AppKit's `NSTextInputClient::insertText:`, etc.) and needs to
-    /// push the committed string into the offscreen WebView. Preedit
-    /// (composition-in-progress) is not forwarded — most hosts
-    /// render preedit themselves and only commit completed text into
-    /// the WebView.
     pub fn send_text(&mut self, text: &str) -> Result<(), WebSurfaceError> {
         for c in text.chars() {
             let mut buf = [0u8; 4];

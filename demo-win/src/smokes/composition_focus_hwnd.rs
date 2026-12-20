@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::super::*;
 use super::input::send_system_text;
 
@@ -118,11 +112,6 @@ fn run_focus_hwnd_case(
         )?;
         pane.producer
             .move_focus(scrying::FocusReason::Programmatic)?;
-        // No `send_composition_click` here: the equivalent click in the
-        // single-pane `--keyboard-test` was shifting DOM focus off the target
-        // (verified 2026-05-13). JS focus + foreground+SetFocus is enough in
-        // the single-pane case; testing whether the same pattern carries
-        // multi-pane via child HWNDs.
         unsafe {
             let _ = SetForegroundWindow(parent_hwnd);
             let _ = SetFocus(Some(pane.child.hwnd));
@@ -178,7 +167,7 @@ fn capture_composition_pane(
     })
 }
 
-#[allow(dead_code)] // kept for A/B comparison if multi-pane keyboard regresses
+#[allow(dead_code)]
 fn send_composition_click(
     producer: &scrying::PlatformWebSurfaceProducer,
 ) -> Result<(), Box<dyn std::error::Error>> {

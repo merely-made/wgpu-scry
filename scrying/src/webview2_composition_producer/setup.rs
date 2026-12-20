@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -12,30 +6,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-/// Shared per-HWND composition resources. Windows allows exactly one
-/// `DesktopWindowTarget` per HWND — a second `CreateDesktopWindowTarget` on the
-/// same HWND fails with `DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED`. To host
-/// several WebViews under one OS window, attach multiple producers to a single
-/// `CompositionRoot` via [`WebView2CompositionProducer::new_attached`] rather
-/// than giving each producer its own target.
 pub struct CompositionRoot {
     pub(super) parent_hwnd: HWND,
     pub(super) compositor: Compositor,
-    /// Held to keep the per-HWND target alive for the lifetime of every
-    /// attached producer; not otherwise read after construction.
     #[allow(dead_code)]
     desktop_target: windows::UI::Composition::Desktop::DesktopWindowTarget,
     pub(super) root_visual: ContainerVisual,
-    /// A private off-screen host window this root owns (capture-only hosting via
-    /// [`CompositionRoot::new_offscreen`]). `None` when bound to a consumer's
-    /// HWND. Declared last so it is dropped — and the window destroyed — only
-    /// after `desktop_target` releases its hold on the HWND.
     #[allow(dead_code)]
     owned_host: Option<OwnedHostWindow>,
 }
 
-/// Rolls back the externally visible parts of an attached producer while its
-/// fallible construction is still in progress.
 struct PendingProducerAttachment {
     composition_root: Arc<CompositionRoot>,
     pane_container: ContainerVisual,
@@ -68,8 +48,6 @@ impl Drop for PendingProducerAttachment {
             return;
         }
         if let Some(controller) = &self.controller {
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
             unsafe {
                 let _ = controller.Close();
             }
@@ -81,64 +59,27 @@ impl Drop for PendingProducerAttachment {
 }
 
 impl CompositionRoot {
-    /// Create the shared composition tree for `parent_hwnd` and bind it to the
-    /// HWND's (single) `DesktopWindowTarget`.
-    ///
-    /// # Safety
-    ///
-    /// `parent_hwnd` must be a live top-level HWND for the lifetime of the
-    /// returned root and every producer attached to it.
     pub unsafe fn new(parent_hwnd: *mut std::ffi::c_void) -> Result<Arc<Self>, WebSurfaceError> {
         let parent_hwnd = host_hwnd(parent_hwnd)?;
-        // SAFETY: forwarded from this fn's `# Safety` contract.
         unsafe { Self::build(parent_hwnd, None) }
     }
 
-    /// Capture-only hosting: bind the composition tree to a private off-screen
-    /// host window this root creates and owns, instead of a consumer window. The
-    /// WebView visual is then never displayed — the consumer composites the
-    /// WGC-captured texture into its own scene — so it can never occlude the
-    /// consumer's own rendering. The host is a top-level tool window positioned
-    /// off every monitor and shown without activation, so DWM keeps compositing it
-    /// for capture (a minimized / `SW_HIDE` window would be throttled) while it
-    /// stays invisible and never steals focus.
-    ///
-    /// `size` only needs to anchor the host; capture is `CreateFromVisual` off
-    /// each pane's own visual at the visual's size, independent of the host window
-    /// size (proven by `--composition-focus-hwnd-test`, which captures 260x220
-    /// panes on a 1x1 host), so a modest size suffices.
     pub fn new_offscreen(size: PhysicalSize<u32>) -> Result<Arc<Self>, WebSurfaceError> {
         let host = OwnedHostWindow::new_offscreen(size)?;
         let hwnd = host.hwnd;
-        // SAFETY: `hwnd` is a live top-level window owned by `host`, which is moved
-        // into the returned root and so outlives the target bound to it.
         unsafe { Self::build(hwnd, Some(host)) }
     }
 
-    /// Shared core of [`new`](Self::new) / [`new_offscreen`](Self::new_offscreen):
-    /// build the compositor, bind a `DesktopWindowTarget` to `parent_hwnd`, and
-    /// set the root visual.
-    ///
-    /// # Safety
-    ///
-    /// `parent_hwnd` must be a live top-level HWND for the lifetime of the
-    /// returned root (satisfied by the caller, or by `owned_host` owning it).
     unsafe fn build(
         parent_hwnd: HWND,
         owned_host: Option<OwnedHostWindow>,
     ) -> Result<Arc<Self>, WebSurfaceError> {
-        // `Windows.UI.Composition.Compositor` requires a `DispatcherQueue` on the
-        // calling thread. A consumer's own message-loop thread may not have one
-        // (winit, for instance, does not create it), so ensure it here before
-        // `Compositor::new` rather than making every consumer set it up.
         ensure_dispatcher_queue()?;
         let compositor = Compositor::new().map_err(platform("Compositor::new"))?;
         let desktop_interop: ICompositorDesktopInterop = compositor
             .cast()
             .map_err(platform("Compositor cast to ICompositorDesktopInterop"))?;
         let desktop_target =
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
             unsafe { desktop_interop.CreateDesktopWindowTarget(parent_hwnd, false) }
                 .map_err(platform("CreateDesktopWindowTarget"))?;
         let root_visual = compositor
@@ -156,14 +97,6 @@ impl CompositionRoot {
         }))
     }
 
-    /// Prepare a new target on this root's existing compositor without moving
-    /// its root visual yet. A composition visual can be the root of only one
-    /// target, so assigning it directly while `desktop_target` still owns it
-    /// fails with `E_INVALIDARG`.
-    ///
-    /// # Safety
-    ///
-    /// `parent_hwnd` must be a live top-level HWND on this composition thread.
     unsafe fn prepare_reparent_to_hwnd(
         &self,
         parent_hwnd: *mut std::ffi::c_void,
@@ -174,8 +107,6 @@ impl CompositionRoot {
             .cast()
             .map_err(platform("Compositor cast to ICompositorDesktopInterop"))?;
         let desktop_target =
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
             unsafe { desktop_interop.CreateDesktopWindowTarget(parent_hwnd, false) }
                 .map_err(platform("CreateDesktopWindowTarget (reparent)"))?;
         Ok(PreparedCompositionRootHost {
@@ -184,13 +115,6 @@ impl CompositionRoot {
         })
     }
 
-    /// Move the root visual from the committed target to `prepared`.
-    ///
-    /// This is deliberately an explicit detach/attach transaction: WinComp
-    /// rejects a visual that is still the root of another target. If the
-    /// destination rejects the visual, release that candidate before putting
-    /// the visual back on the source target. A failed source restore has no
-    /// truthful ordinary-failure state and is reported as indeterminate.
     fn activate_prepared_reparent(
         &self,
         prepared: PreparedCompositionRootHost,
@@ -212,15 +136,11 @@ impl CompositionRoot {
         Ok(prepared)
     }
 
-    /// Commit a prepared target after the WebView2 controller has moved.
-    /// Replacing the field drops the old target only at this commit point.
     fn commit_reparent(&mut self, prepared: PreparedCompositionRootHost) {
         self.desktop_target = prepared.desktop_target;
         self.parent_hwnd = prepared.parent_hwnd;
     }
 
-    /// Reassert this root on its currently committed target after the
-    /// destination candidate has been dropped.
     fn restore_current_target(&self) -> Result<(), WebSurfaceError> {
         self.desktop_target
             .SetRoot(&self.root_visual)
@@ -242,8 +162,6 @@ fn host_hwnd(parent_hwnd: *mut std::ffi::c_void) -> Result<HWND, WebSurfaceError
     Ok(HWND(parent_hwnd))
 }
 
-/// A top-level off-screen window owned by a capture-only [`CompositionRoot`].
-/// Destroyed on drop.
 struct OwnedHostWindow {
     hwnd: HWND,
 }
@@ -252,13 +170,6 @@ impl OwnedHostWindow {
     fn new_offscreen(size: PhysicalSize<u32>) -> Result<Self, WebSurfaceError> {
         let width = size.width.max(1) as i32;
         let height = size.height.max(1) as i32;
-        // Built-in `STATIC` class (no class registration needed, matching the
-        // demo's HWND smokes). `WS_POPUP` top-level so it can carry its own
-        // `DesktopWindowTarget`; tool window + `NOACTIVATE` keep it out of the
-        // taskbar / alt-tab and stop it stealing focus; positioned far off every
-        // monitor so it is never visible.
-        // SAFETY: creates a window from a static system class and static strings; the
-        // handle is owned by `OwnedHostWindow` and destroyed in its Drop.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -276,10 +187,6 @@ impl OwnedHostWindow {
             )
         }
         .map_err(platform("CreateWindowExW (offscreen host)"))?;
-        // Shown (not minimized / `SW_HIDE`) so DWM keeps compositing it for WGC;
-        // the off-screen position keeps it invisible, `SHOWNOACTIVATE` avoids any
-        // focus change.
-        // SAFETY: `hwnd` was just created by this function and is live.
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
@@ -289,19 +196,12 @@ impl OwnedHostWindow {
 
 impl Drop for OwnedHostWindow {
     fn drop(&mut self) {
-        // SAFETY: `hwnd` was created by `new_offscreen` and is destroyed only here.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
     }
 }
 
-/// Ensure a `DispatcherQueue` exists on the current (UI) thread, which
-/// `Windows.UI.Composition.Compositor` requires before it can be created.
-/// Idempotent: a queue the consumer already created (or one made by an earlier
-/// call here) is honored; otherwise a `DispatcherQueueController` is created for
-/// the current thread and retained thread-locally for the thread's lifetime
-/// (dropping the controller would tear the queue down).
 fn ensure_dispatcher_queue() -> Result<(), WebSurfaceError> {
     use std::cell::RefCell;
 
@@ -316,16 +216,12 @@ fn ensure_dispatcher_queue() -> Result<(), WebSurfaceError> {
             const { RefCell::new(None) };
     }
 
-    // We already created one on this thread.
     if CONTROLLER.with(|c| c.borrow().is_some()) {
         return Ok(());
     }
-    // The consumer may have created its own (e.g. the demo keeps one); honor it.
     if DispatcherQueue::GetForCurrentThread().is_ok() {
         return Ok(());
     }
-    // SAFETY: the options struct is a live local with its size set; the controller
-    // is kept for this thread's lifetime.
     let controller = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions {
             dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
@@ -339,33 +235,14 @@ fn ensure_dispatcher_queue() -> Result<(), WebSurfaceError> {
 }
 
 impl WebView2CompositionProducer {
-    /// Build a single-pane producer: create a private [`CompositionRoot`] for
-    /// `parent_hwnd`, then attach one WebView to it. Capture is not started
-    /// until the first `acquire_frame` call.
-    ///
-    /// # Safety
-    ///
-    /// `parent_hwnd` must be a live top-level HWND for the lifetime of the
-    /// returned producer.
     pub unsafe fn new(
         parent_hwnd: *mut std::ffi::c_void,
         config: WebView2CompositionConfig,
     ) -> Result<Self, WebSurfaceError> {
-        // SAFETY: forwarded from this fn's `# Safety` contract.
         let composition_root = unsafe { CompositionRoot::new(parent_hwnd)? };
-        // SAFETY: forwarded from this fn's `# Safety` contract.
         unsafe { Self::new_attached(&composition_root, config) }
     }
 
-    /// Attach a WebView to an existing [`CompositionRoot`] so several producers
-    /// can share one HWND's `DesktopWindowTarget`. Each producer gets its own
-    /// pane container visual (positioned by `config.offset`), WebView2
-    /// environment, controller, and capture pipeline.
-    ///
-    /// # Safety
-    ///
-    /// The `CompositionRoot`'s parent HWND must remain a live top-level HWND
-    /// for the lifetime of the returned producer.
     pub unsafe fn new_attached(
         composition_root: &Arc<CompositionRoot>,
         config: WebView2CompositionConfig,
@@ -380,10 +257,6 @@ impl WebView2CompositionProducer {
         let parent_hwnd = composition_root.parent_hwnd;
         let compositor = &composition_root.compositor;
 
-        // Per-pane container: a child of the shared root carrying this pane's
-        // offset and size. The diagnostic sprite and the webview visual live
-        // inside it, so `set_offset` / `resize` move/resize one pane without
-        // disturbing siblings.
         let pane_container = compositor
             .CreateContainerVisual()
             .map_err(platform("CreateContainerVisual (pane)"))?;
@@ -454,15 +327,11 @@ impl WebView2CompositionProducer {
             .cast()
             .map_err(platform("composition controller cast"))?;
         pending_attachment.retain_controller(&controller);
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe {
             composition_controller
                 .SetRootVisualTarget(&webview_visual)
                 .map_err(platform("SetRootVisualTarget"))?;
         }
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe {
             controller
                 .SetBounds(RECT {
@@ -477,8 +346,6 @@ impl WebView2CompositionProducer {
                 .map_err(platform("controller.SetIsVisible"))?;
         }
         let webview =
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
             unsafe { controller.CoreWebView2() }.map_err(platform("controller.CoreWebView2"))?;
 
         let fence_synchronizer = config.fence_synchronizer.clone().ok_or_else(|| {
@@ -610,24 +477,6 @@ impl WebView2CompositionProducer {
         Ok(producer)
     }
 
-    /// Move this producer to `parent_hwnd` without recreating the WebView2
-    /// controller, page, profile, or D3D capture device.
-    ///
-    /// A producer constructed with [`Self::new_attached`] deliberately shares
-    /// its composition root with sibling producers and cannot be migrated by
-    /// itself. This method rejects that shape instead of moving unrelated
-    /// panes. Construct a standalone producer with [`Self::new`] for a
-    /// movable native host.
-    ///
-    /// The Windows Graphics Capture session is retained because its capture
-    /// item is tied to this producer's `webview_visual`, which moves with the
-    /// composition root. Its pending pre-move arrivals are discarded, while
-    /// the shared-device factory and imported-resource contract are retained.
-    ///
-    /// # Safety
-    ///
-    /// `parent_hwnd` must be a live top-level HWND on this producer's UI
-    /// thread and must outlive the producer or a later successful migration.
     pub unsafe fn reparent_to_hwnd(
         &mut self,
         parent_hwnd: *mut std::ffi::c_void,
@@ -645,22 +494,12 @@ impl WebView2CompositionProducer {
             )
         })?;
 
-        // Create the destination target first, then explicitly move the root
-        // visual off its source target. WinComp does not permit a visual to be
-        // root of both targets at once. `activate_prepared_reparent` restores
-        // the source before it returns an ordinary error.
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         let prepared = unsafe { composition_root.prepare_reparent_to_hwnd(parent_hwnd.0) }?;
         let prepared = composition_root.activate_prepared_reparent(prepared)?;
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         match unsafe { controller.SetParentWindow(parent_hwnd) } {
             Ok(()) => composition_root.commit_reparent(prepared),
             Err(error) => {
                 let mut observed_parent = HWND(std::ptr::null_mut());
-                // SAFETY: calls a method on a live COM reference held in this scope; pointer
-                // arguments are live locals or buffers sized for the call.
                 match unsafe { controller.ParentWindow(&mut observed_parent) } {
                     Ok(()) if observed_parent == old_parent_hwnd => {
                         drop(prepared);
@@ -672,16 +511,9 @@ impl WebView2CompositionProducer {
                         return Err(platform("controller.SetParentWindow")(error));
                     },
                     Ok(()) if observed_parent == parent_hwnd => {
-                        // The controller committed despite the failing HRESULT.
-                        // Complete the paired composition move and report the
-                        // observed host as the successful terminal state.
                         composition_root.commit_reparent(prepared);
                     },
                     Ok(()) => {
-                        // Preserve the candidate target because it currently
-                        // owns the root visual. The controller's terminal host
-                        // is unknown, so neither source nor destination
-                        // custody can be reported truthfully as ordinary.
                         composition_root.commit_reparent(prepared);
                         self.parent_hwnd = parent_hwnd;
                         return Err(WebSurfaceError::HostMigrationIndeterminate(format!(
@@ -690,9 +522,6 @@ impl WebView2CompositionProducer {
                         )));
                     },
                     Err(observe_error) => {
-                        // As above, keep the root's known destination target
-                        // alive rather than dropping it into an unobservable
-                        // state while the controller host is unknown.
                         composition_root.commit_reparent(prepared);
                         self.parent_hwnd = parent_hwnd;
                         return Err(WebSurfaceError::HostMigrationIndeterminate(format!(
@@ -702,15 +531,8 @@ impl WebView2CompositionProducer {
                 }
             },
         }
-        // `SetParentWindow` is the migration commit point. Reporting an
-        // error after it succeeds would make callers retain source custody
-        // even though the page has already moved. Position notification is
-        // only a best-effort layout refresh; WebView2 will still receive the
-        // next bounds/position update from the destination host.
         self.parent_hwnd = parent_hwnd;
         self.preserve_capture_after_visual_reparent();
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         if let Err(error) = unsafe { controller.NotifyParentWindowPositionChanged() } {
             eprintln!(
                 "[producer] reparented WebView2 to {:p}, but position notification failed: {error}",
@@ -750,18 +572,12 @@ fn create_environment(user_data_dir: &Path) -> Result<ICoreWebView2Environment, 
         Box::new(move |handler| {
             let user_data_dir = CoTaskMemPWSTR::from(user_data_dir.as_str());
             let options = CoreWebView2EnvironmentOptions::default();
-            // Auto-hiding Windows-style overlay scrollbars: an embedded compat tile
-            // should not show a persistent scrollbar gutter that reserves layout width
-            // (the page is composited into a card, not a full window).
-            // SAFETY: sets a string on a freshly created options object owned by this scope.
             unsafe {
                 options.set_additional_browser_arguments(
                     "--enable-features=msOverlayScrollbarWinStyle,msOverlayScrollbarWinStyleAnimation"
                         .to_string(),
                 );
             }
-            // SAFETY: the path string and options outlive the call, and the completion
-            // handler runs on this STA thread while it pumps messages.
             unsafe {
                 webview2_com::Microsoft::Web::WebView2::Win32::CreateCoreWebView2EnvironmentWithOptions(
                     PCWSTR::null(),
@@ -800,8 +616,6 @@ fn create_composition_controller(
             let environment10: ICoreWebView2Environment10 = environment
                 .cast()
                 .map_err(platform("environment cast to ICoreWebView2Environment10"))?;
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
             Box::new(move |handler| unsafe {
                 let options = environment10
                     .CreateCoreWebView2ControllerOptions()
@@ -821,8 +635,6 @@ fn create_composition_controller(
             let environment3: ICoreWebView2Environment3 = environment
                 .cast()
                 .map_err(platform("environment cast to ICoreWebView2Environment3"))?;
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
             Box::new(move |handler| unsafe {
                 environment3
                     .CreateCoreWebView2CompositionController(parent_hwnd, &handler)

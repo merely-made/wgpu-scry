@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! [`WebSurfaceProducer`] trait implementation for [`WebKit6Producer`].
-
 use std::time::Duration;
 
 use dpi::PhysicalSize;
@@ -32,19 +24,10 @@ impl WebSurfaceProducer for WebKit6Producer {
     }
 
     fn acquire_frame(&mut self) -> Result<WebSurfaceFrame, WebSurfaceError> {
-        // Phase A.8: try the paintable-render path first (which probes
-        // for `GdkDmabufTexture` and uses the format-aware downloader);
-        // fall back to the legacy `webkit_web_view_get_snapshot` path
-        // inside `capture_native` itself if the paintable-render path
-        // can't fire (e.g., the window hasn't mapped yet).
         self.capture_native()
     }
 
     fn try_acquire_frame(&mut self) -> Result<Option<WebSurfaceFrame>, WebSurfaceError> {
-        // GTK's snapshot fallback may pump the main loop for the configured
-        // frame timeout. Keep the ordinary polling path genuinely
-        // non-blocking; callers that selected CpuSnapshot should use the
-        // explicit blocking `acquire_frame` operation.
         Ok(None)
     }
 
@@ -126,11 +109,6 @@ impl WebSurfaceProducer for WebKit6Producer {
              }}",
             script_message::escape_for_js(message)
         );
-        // `evaluate_javascript` (WebKitGTK 2.40+; gated behind webkit6's
-        // `v2_44` feature, which we have enabled). Default world, no
-        // source-URI tagging — this is host-driven dispatch, not page
-        // code. Cancellable=NONE / fire-and-forget callback mirrors the
-        // GTK 3 precedent: pages without listeners are not an error.
         self.webview
             .evaluate_javascript(&js, None, None, webkit6::gio::Cancellable::NONE, |_| {});
         Ok(())
@@ -145,10 +123,6 @@ impl WebSurfaceProducer for WebKit6Producer {
     }
 
     fn send_mouse_input(&mut self, event: MouseInput) -> Result<(), WebSurfaceError> {
-        // JS-event-synthesis only. GTK 4 removed `gtk_main_do_event`,
-        // so the GTK 3 producer's native `GdkEvent`-dispatch primary
-        // (which closes the `isTrusted` gap) has no analog here. See
-        // [`super::input`] module doc for the full caveat.
         self.run_input_js(&input::mouse_event_js(event));
         Ok(())
     }
@@ -167,11 +141,6 @@ impl WebSurfaceProducer for WebKit6Producer {
     }
 
     fn send_drag_input(&mut self, event: DragInput) -> Result<(), WebSurfaceError> {
-        // JS-event synthesis only. Pages whose drop handlers read
-        // `event.dataTransfer.files` see an empty list; coordinate /
-        // type discrimination still works. Mirrors the GTK 3 producer
-        // (which also routes drag through JS synthesis — its native
-        // path needs a `GdkDragContext` from a real drag source).
         self.run_input_js(&input::drag_event_js(event));
         Ok(())
     }

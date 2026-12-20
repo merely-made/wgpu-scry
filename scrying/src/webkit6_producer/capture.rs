@@ -1,76 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! WebKitGTK 6.0 frame capture.
-//!
-//! ## Paths available in this module (in priority order)
-//!
-//! 1. **`capture_native`** — Phase A.8 exploration. Walks the
-//!    `GtkWidgetPaintable` → `gtk4::Snapshot` → `GskRenderNode` →
-//!    `GskRenderer::render_texture(...)` chain to produce a `GdkTexture`,
-//!    then type-checks the result against `GdkDmabufTexture`. The
-//!    [`GdkMemoryFormat`] is read via `GdkTextureDownloader`, the bytes
-//!    are downloaded, and (because GTK does not expose plane fds — see
-//!    the "Empirical outcome" note below) the path returns
-//!    [`WebSurfaceFrame::CpuRgba`] with format-aware un-premultiplication.
-//!    This replaces the older CPU snapshot in the producer's
-//!    `acquire_frame` path.
-//!
-//! 2. **`capture_cpu_snapshot`** — legacy fallback. Uses
-//!    `webkit_web_view_get_snapshot` → `gdk::Texture` → `download(...)`
-//!    which always returns Cairo-ARGB32-format pixels (BGRA premultiplied
-//!    on little-endian). Kept as the final-resort fallback if the
-//!    paintable-render path fails (e.g., the widget has no realized
-//!    renderer because the window hasn't mapped yet).
-//!
-//! ## Empirical outcome — Phase A.8 (Outcome B/C, mixed)
-//!
-//! GTK 4.22 / gdk4 0.11 / webkit6 0.6 on Fedora 44, Wayland + Mesa:
-//!
-//! - The paintable-snapshot path is wired and works at runtime: it
-//!   produces a `GdkTexture` we can type-check and download.
-//! - **The texture's concrete class can be detected via the
-//!   `GDK_IS_DMABUF_TEXTURE` cast macro** (exposed in Rust as
-//!   `gdk4::DmabufTexture` plus a `glib::Cast::downcast_ref`), and on
-//!   stacks where GTK's renderer is wired to DMABUF output we WOULD see
-//!   the cast succeed.
-//! - **However**, even when the cast succeeds, GTK 4 (through current
-//!   stable 4.22) **does not expose any public C API to extract plane
-//!   fds / fourcc / modifier / offset / stride from a `GdkDmabufTexture`.**
-//!   The C header `<gdk/gdkdmabuftexture.h>` declares only
-//!   `gdk_dmabuf_texture_get_type()`; the inverse direction lives only
-//!   on `GdkDmabufTextureBuilder` (used by *producers* like GStreamer
-//!   plugins handing a DMABUF *to* GTK for display). There is no
-//!   `gdk_dmabuf_texture_get_fd` / `_get_fourcc` / `_get_modifier`
-//!   anywhere — confirmed against the installed
-//!   `/usr/lib64/libgtk-4.so` symbol table.
-//!
-//! Net result: even if the WebKit GPU process delivers a DMABUF-backed
-//! `GdkTexture` to our WebView, **we cannot turn it into a
-//! `DmaBufImage` from the gtk-rs side**. The shape we'd need to ship
-//! `WebSurfaceFrame::Native(NativeFrame::DmaBufImage(...))` is not
-//! available without either:
-//!
-//! - a GTK upstream PR adding accessors (or a GIR-private FFI peek into
-//!   the `GdkDmabufTexture` struct layout — fragile, version-locked,
-//!   undefined behaviour by the GTK team's own contract); or
-//! - tapping the WebKit GPU-process buffer pipeline *before* GTK wraps
-//!   it (the `GstWebKit` / web-process WPE-shaped private hook the
-//!   strategy doc references for future work).
-//!
-//! For Phase A.8 we ship the exploration: the paintable-render path is
-//! wired, the type-probe runs, and on Phase A.8's empirical outcome we
-//! log whether the texture *is* DMABUF-backed even though we have to
-//! fall through to a CPU download to actually deliver pixels. The
-//! downloaded path is `GdkMemoryFormat`-aware so we no longer assume
-//! Cairo-ARGB32: it handles the renderer's actual output format
-//! (typically `B8g8r8a8Premultiplied` or `R8g8b8a8Premultiplied` for
-//! the GL renderer; `B8g8r8a8` un-premultiplied on the Vulkan renderer
-//! on some configurations).
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -91,31 +18,16 @@ use super::capture_readiness::is_initial_create_pending;
 use super::helpers::pump_until;
 use super::producer::WebKit6Producer;
 
-/// Outcome of the paintable-render type probe in [`render_widget_to_texture`].
-/// Logged once per call so a runtime smoke shows whether GTK is handing us a
-/// DMABUF-backed texture (even though we can't extract its plane info).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TextureBacking {
-    /// `GDK_IS_DMABUF_TEXTURE(texture)` passed — GTK rendered into a DMABUF.
-    /// Phase A.8 cannot harvest plane fds from this (see module docs); the
-    /// path falls through to a CPU download.
     Dmabuf,
-    /// `GdkMemoryTexture` or other CPU-side concrete class. CPU download
-    /// path is the natural fit.
     Memory,
-    /// `GdkGLTexture` or another non-DMABUF GPU class. Same fallback as
-    /// `Memory` — the downloader does the GPU readback.
     OtherGpu,
 }
 
 impl WebKit6Producer {
-    /// Start or poll one asynchronous CPU snapshot without pumping GTK's
-    /// main loop. Completions requested before the latest resize are dropped.
     pub fn try_capture_cpu_snapshot(&self) -> Result<Option<WebSurfaceFrame>, WebSurfaceError> {
         if !self.snapshot_in_flight.get() {
-            // Do not ask WebKit to snapshot an uncommitted or unmapped
-            // document. GTK4's mapped hidden window remains drawable while
-            // preserving the producer's invisible-host behavior.
             if !self.nav_state.borrow().committed_current_document || !self.webview.is_drawable() {
                 return Ok(None);
             }
@@ -157,32 +69,16 @@ impl WebKit6Producer {
                         "snapshot failed: {error}"
                     )));
                 }
-                // Load completion is not a guarantee that GTK/WebKit has
-                // produced the first drawable frame. Defer only this typed
-                // WebKit error until the existing frame timeout; unrelated
-                // errors and all errors after the first frame remain visible.
                 return Ok(None);
             },
         };
         texture_to_frame(texture, self.next_generation()).map(Some)
     }
 
-    /// Phase A.8 capture entry point. Tries the paintable-render path
-    /// first (which lets us inspect the renderer's texture class), then
-    /// falls back to `webkit_web_view_get_snapshot` if that path fails.
-    ///
-    /// Always returns [`WebSurfaceFrame::CpuRgba`] today — see the
-    /// module-level "Empirical outcome" note. The signature is shaped so
-    /// future work can add a `WebSurfaceFrame::Native(...)` arm once a
-    /// real DMABUF tap becomes available.
     pub fn capture_native(&self) -> Result<WebSurfaceFrame, WebSurfaceError> {
         match self.capture_via_paintable_render() {
             Ok(frame) => Ok(frame),
             Err(primary_err) => {
-                // Surface the paintable-path error in the fallback's
-                // error chain so a runtime trace of "why did we fall
-                // back?" is recoverable. The legacy snapshot path is
-                // the documented final-resort.
                 self.capture_cpu_snapshot().map_err(|fallback_err| {
                     WebSurfaceError::Platform(format!(
                         "paintable-render path failed ({primary_err}); \
@@ -193,16 +89,8 @@ impl WebKit6Producer {
         }
     }
 
-    /// Paintable → snapshot → render node → renderer.render_texture →
-    /// type-probe → downloader. Returns the texture's empirical backing
-    /// alongside the produced frame so the caller can route based on it.
     fn capture_via_paintable_render(&self) -> Result<WebSurfaceFrame, WebSurfaceError> {
         let (texture, backing) = render_widget_to_texture(&self.webview)?;
-        // Once we add a `Native(DmaBufImage)` arm here, this is where
-        // it would branch on `backing == TextureBacking::Dmabuf` —
-        // today every backing falls through to the format-aware CPU
-        // download. Mention the observed backing in the debug log so a
-        // smoke trace shows which GTK class we got back.
         eprintln!(
             "scrying webkit6 capture_native: paintable-render texture backing = {:?} \
              (DMABUF→CpuRgba fallthrough is intentional; see capture.rs)",
@@ -263,7 +151,6 @@ impl WebKit6Producer {
         texture_to_frame(texture, self.next_generation())
     }
 
-    /// Take a snapshot and encode it as a PNG.
     pub fn capture_snapshot_png(&self) -> Result<Vec<u8>, WebSurfaceError> {
         let frame = self.capture_cpu_snapshot()?;
         let pixels = match frame {
@@ -291,7 +178,6 @@ fn texture_to_frame(
     let height = texture.height().max(0) as u32;
     let stride = (width as usize) * 4;
     let mut buf = vec![0u8; stride * (height as usize)];
-    // `Texture::download` writes Cairo-ARGB32 format: BGRA premultiplied.
     texture.download(&mut buf, stride);
     let rgba = decode_bgra_premultiplied(&buf, stride, width, height);
     let pixels = image::RgbaImage::from_raw(width, height, rgba).ok_or_else(|| {
@@ -304,24 +190,9 @@ fn texture_to_frame(
     })
 }
 
-/// Build a `GtkWidgetPaintable` for the WebView, snapshot it into a
-/// GTK `Snapshot`, convert to a `GskRenderNode`, and render that node
-/// through the widget's `GskRenderer` to produce a `GdkTexture`. The
-/// resulting texture is then probed against `GdkDmabufTexture` so the
-/// caller knows the renderer's empirical output class.
-///
-/// Errors when:
-/// - the widget has no realized `GtkNative` (window not yet mapped),
-/// - the native has no `GskRenderer` realized,
-/// - the paintable has zero intrinsic size (widget hasn't been allocated yet),
-/// - the snapshot produces no render node (empty widget tree).
 fn render_widget_to_texture(
     webview: &webkit6::WebView,
 ) -> Result<(gdk::Texture, TextureBacking), WebSurfaceError> {
-    // Width/height — prefer the widget's allocation, fall back to the
-    // paintable's intrinsic size.
-    // GTK 4.12+ replaced `allocated_width`/`_height` with the
-    // unprefixed accessors that account for transforms.
     let alloc_w = WidgetExt::width(webview);
     let alloc_h = WidgetExt::height(webview);
 
@@ -342,9 +213,6 @@ fn render_widget_to_texture(
         "paintable snapshot produced no render node (widget tree empty?)",
     ))?;
 
-    // The renderer lives on the widget's GtkNative (its enclosing
-    // GdkSurface). For our hidden top-level Window, that's the window
-    // itself.
     let native = webview.native().ok_or(WebSurfaceError::NotReady(
         "WebView has no GtkNative yet (window not mapped?)",
     ))?;
@@ -365,10 +233,6 @@ fn render_widget_to_texture(
     Ok((texture, backing))
 }
 
-/// Convert a downloaded buffer of `format` into un-premultiplied RGBA8.
-/// Returns `None` for memory formats we don't have a conversion for
-/// (uncommon HDR / 16-bit / >RGBA cases — these would warrant their own
-/// path in a follow-up).
 fn decode_memory_format(
     buf: &[u8],
     stride: usize,
@@ -382,11 +246,6 @@ fn decode_memory_format(
         F::R8g8b8a8Premultiplied => Some(decode_rgba_premultiplied(buf, stride, width, height)),
         F::B8g8r8a8 => Some(decode_bgra_unpremultiplied(buf, stride, width, height)),
         F::R8g8b8a8 => Some(decode_rgba_unpremultiplied(buf, stride, width, height)),
-        // The legacy snapshot path is BGRA-premultiplied, and the
-        // GL/Vulkan renderers we've observed report `B8g8r8a8Premultiplied`
-        // — handle the common cases above and leave HDR / wide-gamut
-        // formats for a follow-up. Returning None here triggers a
-        // structured error in the caller (it doesn't crash).
         _ => None,
     }
 }
@@ -481,21 +340,13 @@ fn unpremultiply(channel: u32, alpha: u32) -> u8 {
 mod tests {
     use super::*;
 
-    /// `B8g8r8a8Premultiplied` round-trip — a single opaque red pixel
-    /// stored as `[B=0, G=0, R=255, A=255]` should decode to RGBA
-    /// `[255, 0, 0, 255]`. This is the path the GL/Vulkan GTK renderers
-    /// observed on this machine deliver via the downloader.
     #[test]
     fn bgra_premul_opaque_red_decodes() {
-        let buf = [0u8, 0, 255, 255]; // BGRA = (0, 0, 255, 255)
+        let buf = [0u8, 0, 255, 255];
         let out = decode_bgra_premultiplied(&buf, 4, 1, 1);
         assert_eq!(out, vec![255, 0, 0, 255]);
     }
 
-    /// Premultiplied BGRA with 50% alpha: source color was opaque red
-    /// (255,0,0), premultiplied stores `[B=0,G=0,R=128,A=128]`.
-    /// Un-premultiplying recovers approximately `[255,0,0,128]` (the
-    /// +alpha/2 round-half rule lands on 255 exactly here).
     #[test]
     fn bgra_premul_halfalpha_red_unpremultiplies() {
         let buf = [0u8, 0, 128, 128];
@@ -503,7 +354,6 @@ mod tests {
         assert_eq!(out, vec![255, 0, 0, 128]);
     }
 
-    /// `R8g8b8a8` un-premultiplied is a straight copy.
     #[test]
     fn rgba_unpremul_passthrough() {
         let buf = [42u8, 99, 200, 220];
@@ -511,17 +361,13 @@ mod tests {
         assert_eq!(out, vec![42, 99, 200, 220]);
     }
 
-    /// `B8g8r8a8` un-premultiplied flips B/R but keeps alpha intact.
     #[test]
     fn bgra_unpremul_swaps_channels() {
-        let buf = [10u8, 20, 30, 40]; // B=10, G=20, R=30, A=40
+        let buf = [10u8, 20, 30, 40];
         let out = decode_bgra_unpremultiplied(&buf, 4, 1, 1);
         assert_eq!(out, vec![30, 20, 10, 40]);
     }
 
-    /// `decode_memory_format` dispatches to the right concrete decoder
-    /// based on the `GdkMemoryFormat` discriminant. Exercises the
-    /// match-arm coverage without needing a display.
     #[test]
     fn decode_memory_format_dispatches_known_formats() {
         let bgra_pre = [0u8, 0, 255, 255];
@@ -541,8 +387,6 @@ mod tests {
         assert_eq!(out4, Some(vec![11, 22, 33, 44]));
     }
 
-    /// Unhandled memory formats return None so the caller surfaces a
-    /// structured "format not handled" error instead of panicking.
     #[test]
     fn decode_memory_format_returns_none_for_unhandled() {
         let buf = vec![0u8; 16];

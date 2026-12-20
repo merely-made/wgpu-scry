@@ -1,21 +1,9 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! GTK 4 init gate + main-loop pump.
-
 use std::time::{Duration, Instant};
 
 use webkit6::glib;
 
 use crate::WebSurfaceError;
 
-/// Ensure GTK 4 is initialized on the current (must-be-main) thread.
-/// `gtk4::init()` is idempotent — repeat calls return `Ok(())` once
-/// the first one succeeds. Returns an error if GTK can't initialize
-/// (no DISPLAY / WAYLAND_DISPLAY, no compositor, etc.).
 pub(crate) fn ensure_gtk_init() -> Result<(), WebSurfaceError> {
     if webkit6::gtk::is_initialized() {
         return Ok(());
@@ -27,10 +15,6 @@ pub(crate) fn ensure_gtk_init() -> Result<(), WebSurfaceError> {
     })
 }
 
-/// Pump pending main-loop events until `cond()` returns true or
-/// `deadline` elapses. GTK 4 removed `gtk_main_iteration_do` — the
-/// replacement is `glib::MainContext::iteration(false)` which
-/// processes pending sources non-blocking.
 pub(crate) fn pump_until(
     deadline: Instant,
     mut cond: impl FnMut() -> bool,
@@ -48,9 +32,6 @@ pub(crate) fn pump_until(
     Ok(())
 }
 
-/// Dispatch at most one pending GTK 4 main-context source without waiting.
-/// Transfer-aware polling uses this to complete the async snapshot callback
-/// without making the shared host loop backend-aware or blocking.
 pub(crate) fn pump_once() {
     let _ = glib::MainContext::default().iteration(false);
 }

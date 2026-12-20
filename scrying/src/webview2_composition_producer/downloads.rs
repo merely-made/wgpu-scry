@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 #[derive(Default)]
@@ -11,11 +5,7 @@ pub(super) struct WebView2DownloadRegistry {
     pub(super) by_id: HashMap<DownloadId, WebView2DownloadEntry>,
 }
 
-// SAFETY: WebView2 download callbacks and producer methods are expected to run
-// on the same STA thread as the WebView2 controller. The registry sits behind a
-// mutex only to share state between COM callback closures and producer methods.
 unsafe impl Send for WebView2DownloadRegistry {}
-// SAFETY: same single-thread argument as the Send impl above.
 unsafe impl Sync for WebView2DownloadRegistry {}
 
 pub(super) struct WebView2DownloadEntry {
@@ -79,8 +69,6 @@ impl WebView2CompositionProducer {
             entry.cancelled_by_host = true;
             entry.operation.clone()
         };
-        // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-        // any out-parameter is a live local.
         unsafe { operation.Cancel() }.map_err(platform("DownloadOperation.Cancel"))
     }
 
@@ -95,8 +83,6 @@ impl WebView2CompositionProducer {
             };
             entry.operation.clone()
         };
-        // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-        // any out-parameter is a live local.
         unsafe { operation.Pause() }.map_err(platform("DownloadOperation.Pause"))
     }
 
@@ -112,15 +98,11 @@ impl WebView2CompositionProducer {
             entry.operation.clone()
         };
         let mut can_resume = windows::core::BOOL::default();
-        // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-        // any out-parameter is a live local.
         unsafe { operation.CanResume(&mut can_resume) }
             .map_err(platform("DownloadOperation.CanResume"))?;
         if !can_resume.as_bool() {
             return Ok(false);
         }
-        // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-        // any out-parameter is a live local.
         unsafe { operation.Resume() }.map_err(platform("DownloadOperation.Resume"))?;
         Ok(true)
     }
@@ -137,8 +119,6 @@ impl WebView2CompositionProducer {
             entry.operation.clone()
         };
         let mut can_resume = windows::core::BOOL::default();
-        // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-        // any out-parameter is a live local.
         unsafe { operation.CanResume(&mut can_resume) }
             .map_err(platform("DownloadOperation.CanResume"))?;
         Ok(can_resume.as_bool())
@@ -158,21 +138,13 @@ pub(super) fn register_download_starting_handler(
         .map_err(platform("webview cast to ICoreWebView2_4"))?;
     let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
-        // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-        // any out-parameter is a live local.
         let operation = unsafe { args.DownloadOperation()? };
         let id = id_allocator.next();
         let url =
-            // SAFETY: the helper's only requirement is a live COM object, which this scope
-            // holds for the call.
             unsafe { download_operation_string(&operation, ICoreWebView2DownloadOperation::Uri) };
-        // SAFETY: the helper's only requirement is a live COM object, which this scope
-        // holds for the call.
         let mime_type = unsafe {
             download_operation_string(&operation, ICoreWebView2DownloadOperation::MimeType)
         };
-        // SAFETY: the helper's only requirement is a live COM object, which this scope
-        // holds for the call.
         let total_bytes_expected = unsafe { download_total_bytes(&operation) };
         let suggested_filename = suggested_download_filename(&operation, &args);
         let request = DownloadDestinationRequest {
@@ -196,8 +168,6 @@ pub(super) fn register_download_starting_handler(
         };
 
         if cancelled_by_host {
-            // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-            // any out-parameter is a live local.
             unsafe {
                 args.SetCancel(true)?;
                 args.SetHandled(true)?;
@@ -215,8 +185,6 @@ pub(super) fn register_download_starting_handler(
         }
         let destination = destination_path.to_string_lossy().into_owned();
         let destination_w = CoTaskMemPWSTR::from(destination.as_str());
-        // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-        // any out-parameter is a live local.
         unsafe {
             args.SetResultFilePath(*destination_w.as_ref().as_pcwstr())?;
             args.SetHandled(true)?;
@@ -229,11 +197,7 @@ pub(super) fn register_download_starting_handler(
                 let Some(operation) = sender else {
                     return Ok(());
                 };
-                // SAFETY: the helper's only requirement is a live COM object, which this scope
-                // holds for the call.
                 let bytes_written = unsafe { download_bytes_received(&operation) }.unwrap_or(0);
-                // SAFETY: the helper's only requirement is a live COM object, which this scope
-                // holds for the call.
                 let total_bytes_expected = unsafe { download_total_bytes(&operation) };
                 let should_emit = {
                     let mut registry = match progress_registry.lock() {
@@ -271,8 +235,6 @@ pub(super) fn register_download_starting_handler(
             let Some(operation) = sender else {
                 return Ok(());
             };
-            // SAFETY: the helper's only requirement is a live COM object, which this scope
-            // holds for the call.
             let Some(state) = (unsafe { download_state(&operation) }) else {
                 return Ok(());
             };
@@ -281,11 +243,7 @@ pub(super) fn register_download_starting_handler(
             {
                 return Ok(());
             }
-            // SAFETY: the helper's only requirement is a live COM object, which this scope
-            // holds for the call.
             let bytes_written = unsafe { download_bytes_received(&operation) }.unwrap_or(0);
-            // SAFETY: the helper's only requirement is a live COM object, which this scope
-            // holds for the call.
             let reason = unsafe { download_interrupt_reason(&operation) }
                 .unwrap_or(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0));
             if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED
@@ -344,8 +302,6 @@ pub(super) fn register_download_starting_handler(
 
         let mut bytes_received_token = 0i64;
         let mut state_changed_token = 0i64;
-        // SAFETY: the WebView2 interface is live and owned by this producer on its UI
-        // thread; the handler and the token out-parameter are live locals.
         unsafe {
             operation.add_BytesReceivedChanged(&progress_handler, &mut bytes_received_token)?;
             operation.add_StateChanged(&state_handler, &mut state_changed_token)?;
@@ -376,8 +332,6 @@ pub(super) fn register_download_starting_handler(
         Ok(())
     }));
     let mut token = 0i64;
-    // SAFETY: the WebView2 interface is live and owned by this producer on its UI
-    // thread; the handler and the token out-parameter are live locals.
     unsafe { webview4.add_DownloadStarting(&handler, &mut token) }
         .map_err(platform("add_DownloadStarting"))?;
     Ok(token)
@@ -388,11 +342,7 @@ unsafe fn download_operation_string(
     read: unsafe fn(&ICoreWebView2DownloadOperation, *mut PWSTR) -> windows::core::Result<()>,
 ) -> String {
     let mut value = PWSTR::null();
-    // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-    // frees it exactly once.
     if unsafe { read(operation, &mut value) }.is_ok() {
-        // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-        // frees it exactly once.
         unsafe { consume_pwstr(value) }
     } else {
         String::new()
@@ -401,8 +351,6 @@ unsafe fn download_operation_string(
 
 unsafe fn download_total_bytes(operation: &ICoreWebView2DownloadOperation) -> Option<u64> {
     let mut total = -1i64;
-    // SAFETY: the COM object is live for this call and the out-parameter is a live
-    // local; a returned string is freed by `consume_pwstr`.
     if unsafe { operation.TotalBytesToReceive(&mut total) }.is_ok() && total >= 0 {
         Some(total as u64)
     } else {
@@ -412,8 +360,6 @@ unsafe fn download_total_bytes(operation: &ICoreWebView2DownloadOperation) -> Op
 
 unsafe fn download_bytes_received(operation: &ICoreWebView2DownloadOperation) -> Option<u64> {
     let mut bytes = 0i64;
-    // SAFETY: the COM object is live for this call and the out-parameter is a live
-    // local; a returned string is freed by `consume_pwstr`.
     if unsafe { operation.BytesReceived(&mut bytes) }.is_ok() {
         Some(bytes.max(0) as u64)
     } else {
@@ -425,8 +371,6 @@ unsafe fn download_state(
     operation: &ICoreWebView2DownloadOperation,
 ) -> Option<COREWEBVIEW2_DOWNLOAD_STATE> {
     let mut state = COREWEBVIEW2_DOWNLOAD_STATE(0);
-    // SAFETY: the COM object is live for this call and the out-parameter is a live
-    // local; a returned string is freed by `consume_pwstr`.
     if unsafe { operation.State(&mut state) }.is_ok() {
         Some(state)
     } else {
@@ -438,8 +382,6 @@ unsafe fn download_interrupt_reason(
     operation: &ICoreWebView2DownloadOperation,
 ) -> Option<COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON> {
     let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0);
-    // SAFETY: the COM object is live for this call and the out-parameter is a live
-    // local; a returned string is freed by `consume_pwstr`.
     if unsafe { operation.InterruptReason(&mut reason) }.is_ok() {
         Some(reason)
     } else {
@@ -452,11 +394,7 @@ fn suggested_download_filename(
     args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventArgs,
 ) -> String {
     let mut path = PWSTR::null();
-    // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-    // frees it exactly once.
     let result_path = if unsafe { args.ResultFilePath(&mut path) }.is_ok() {
-        // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-        // frees it exactly once.
         unsafe { consume_pwstr(path) }
     } else {
         String::new()
@@ -467,8 +405,6 @@ fn suggested_download_filename(
         return sanitize_download_filename(name);
     }
 
-    // SAFETY: the helper's only requirement is a live COM object, which this scope
-    // holds for the call.
     let url = unsafe { download_operation_string(operation, ICoreWebView2DownloadOperation::Uri) };
     if let Some(name) = url
         .split(['?', '#'])

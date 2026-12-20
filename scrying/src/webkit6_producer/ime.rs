@@ -1,25 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! JS-side observability for IME state on the WebKitGTK 6.0 producer.
-//!
-//! Port of [`crate::webkitgtk_producer::ime`] adapted to the
-//! `webkit6 = "0.6"` binding set (same shape as
-//! [`super::script_message`]: high-level `UserContentManager` API, no
-//! hand-rolled FFI). Registers a dedicated `scryIme` script-message
-//! handler on the producer's `UserContentManager` (the same UCM the
-//! `scry` bridge from A.1 uses — both handlers live side-by-side) and
-//! injects a user script that watches `focusin` / `focusout` /
-//! `input` / `selectionchange` on editable elements and posts a
-//! pipe-delimited state payload. Each payload becomes a
-//! [`crate::NavigationEvent::TextInputFocused`] /
-//! [`TextInputChanged`] / [`TextInputBlurred`] on the producer's
-//! [`super::navigation::NavState`] event queue, drained by
-//! `poll_navigation_event`.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -44,7 +22,7 @@ const IME_USER_SCRIPT: &str = r#"
         return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
     }
 
-    function reportFocus(el, kind /* 'focus' | 'change' */) {
+    function reportFocus(el, kind ) {
         var tag = el.tagName ? el.tagName.toLowerCase() : '';
         var inputType = (el.type || '').toLowerCase();
         var inputMode = el.getAttribute ? (el.getAttribute('inputmode') || '') : '';
@@ -54,8 +32,6 @@ const IME_USER_SCRIPT: &str = r#"
         var selStart = (typeof el.selectionStart === 'number') ? el.selectionStart : 0;
         var selEnd = (typeof el.selectionEnd === 'number') ? el.selectionEnd : 0;
         var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left:0, top:0, width:0, height:0 };
-        // Pipe-delimited payload: easier to parse host-side than
-        // JSON without pulling a JSON dep into scrying.
         var payload = [
             kind,
             tag,
@@ -95,17 +71,6 @@ const IME_USER_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Register the `scryIme` script-message handler on `ucm`, inject the
-/// IME observer user script, and wire the signal handler that
-/// translates incoming pipe-delimited payloads into `NavigationEvent`s
-/// pushed onto `state.events`.
-///
-/// Mirrors [`super::script_message::install`]'s structure; both
-/// handlers coexist on the same `UserContentManager`. The webkit6
-/// binding's `register_script_message_handler` takes
-/// `(name, world_name: Option<&str>)` — `None` selects the default
-/// JavaScript world (unlike the GTK 3 / webkit2gtk binding, which has
-/// the single-arg variant).
 pub(crate) fn install(ucm: &UserContentManager, state: &Rc<RefCell<NavState>>) {
     let _ = ucm.register_script_message_handler(IME_HANDLER_NAME, None);
 
@@ -120,9 +85,6 @@ pub(crate) fn install(ucm: &UserContentManager, state: &Rc<RefCell<NavState>>) {
 
     let s = state.clone();
     ucm.connect_script_message_received(Some(IME_HANDLER_NAME), move |_ucm, value| {
-        // `value` is `&javascriptcore::Value`; `to_str` is inherent on
-        // the `javascriptcore6` binding (see `script_message::install`
-        // for the same call site).
         let payload = value.to_str().to_string();
         if let Some(event) = parse_event(&payload) {
             s.borrow_mut().events.push_back(event);
@@ -130,9 +92,6 @@ pub(crate) fn install(ucm: &UserContentManager, state: &Rc<RefCell<NavState>>) {
     });
 }
 
-/// Parse a pipe-delimited payload posted by the IME observer script
-/// into a [`NavigationEvent`]. Verbatim port of the GTK 3 / WPE
-/// precedents' `parse_event`.
 fn parse_event(payload: &str) -> Option<NavigationEvent> {
     if payload == "blur" {
         return Some(NavigationEvent::TextInputBlurred);
@@ -188,8 +147,6 @@ mod tests {
 
     #[test]
     fn parse_focus_full_payload() {
-        // kind | tag | inputType | inputMode | autocomplete | isPassword
-        // | isMultiline | selStart | selEnd | x | y | width | height
         let payload = "focus|input|text|email|username|0|0|3|7|10|20|200|24";
         let event = parse_event(payload).expect("focus payload should parse");
         match event {
@@ -245,13 +202,9 @@ mod tests {
 
     #[test]
     fn parse_malformed_returns_none() {
-        // Wrong kind.
         assert!(parse_event("garbage|input|text|||0|0|0|0|0|0|0|0").is_none());
-        // Truncated.
         assert!(parse_event("focus|input|text").is_none());
-        // Non-numeric selection.
         assert!(parse_event("focus|input|text|||0|0|abc|0|0|0|0|0").is_none());
-        // Empty.
         assert!(parse_event("").is_none());
     }
 }

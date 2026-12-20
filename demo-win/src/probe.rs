@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 pub(crate) fn composition_contains(
@@ -131,9 +125,6 @@ pub(crate) fn apply_text_input_state(state: &mut AppState, input_state: scrying:
     state.window.set_ime_allowed(true);
     let (position, size) = text_input_ime_area(&state.window, input_state.caret_rect);
     state.window.set_ime_cursor_area(position, size);
-    // winit 0.30's `set_ime_purpose` is documented as unsupported on Windows;
-    // higher-level hosts that own a TSF text store should consult
-    // `TextInputState::purpose()` directly to drive input-scope mapping.
     println!(
         "[text-input] {} type={} mode={} autocomplete={} purpose={:?} caret=({}, {}) {}x{}",
         input_state.element_kind,
@@ -406,8 +397,6 @@ const COMPOSITION_WEBVIEW_SCRIPTED_HTML: &str = r#"<!doctype html>
 </body>
 </html>"#;
 
-// The visual probe includes form controls that overlap its sample corners at
-// high DPI. This pixel-only fixture reserves those corners at every CSS size.
 pub(super) const COMPOSITION_WEBVIEW_PIXEL_HTML: &str = r#"<!doctype html>
 <html>
 <head><meta charset="utf-8"><style>
@@ -612,9 +601,6 @@ fn multi_view_html(label: &str) -> String {
 }
 
 pub(crate) struct CapturedComposition {
-    /// The most recently imported WebView texture; `None` until the renderer's
-    /// first `try_acquire_frame` lands a frame. The probe path no longer
-    /// blocks on an initial acquire (it was an intermittent pump-hang).
     pub(crate) imported: Option<scrying::ImportedTexture>,
     pub(crate) producer: scrying::PlatformWebSurfaceProducer,
     #[allow(dead_code)]
@@ -649,10 +635,6 @@ pub(crate) fn run_platform_composition_visual_probe(
         },
     };
 
-    // Keep the interactive demo's profile durable, but give every one-shot
-    // assertion process a fresh profile. Reusing the interactive profile made
-    // WebView2 remember permission decisions and bypass PermissionRequested on
-    // later hardware runs.
     let user_data_dir = if cli.one_shot() || cli.transfer_test {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -664,11 +646,6 @@ pub(crate) fn run_platform_composition_visual_probe(
     } else {
         std::env::temp_dir().join("demo-win-composition-webview2")
     };
-    // Smokes assume the bounded constants (textarea caret bounds, profile
-    // multi-view layout, capture-test fixed sizes); interactive runs deserve a
-    // producer that already matches the resize-time layout (right-half of the
-    // host window) so the live visual hit-test region matches the rendered
-    // pixels without requiring a manual resize first.
     let (initial_size, initial_offset_x, initial_offset_y) = if cli.one_shot() {
         (
             winit::dpi::PhysicalSize::new(SMOKE_PROBE_WIDTH as u32, SMOKE_PROBE_HEIGHT as u32),

@@ -1,33 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Minimal Linux runtime probe for scrying's WPEWebKit / WPEPlatform
-//! headless producer (Phase 4c.6).
-//!
-//! Sibling to [`demo-linux`] (WebKitGTK 4.1, CpuRgba snapshot) and
-//! [`demo-linux6`] (WebKitGTK 6.0, CpuRgba snapshot). This binary
-//! targets the `wpe_producer` module behind the `wpe` feature on
-//! scrying, which produces DMABUF frames — not CPU pixels — so the
-//! probe shape is "navigate → acquire one DMABUF frame → print plane
-//! metadata → close plane fds → exit" rather than "save a PNG."
-//!
-//! Empirical: `WpeProducer::new` constructs a headless WPEDisplay,
-//! which needs a working GPU + Wayland session. On a tty / over plain
-//! SSH the constructor fails cleanly — the probe reports the error
-//! and exits 1 rather than panicking. This is why the integration
-//! smoke (`tests/wpe_input.rs`) is `#[ignore]` by default and why the
-//! demo is invoked manually by a human who knows their environment.
-//!
-//! ```sh
-//! cargo run -p demo-wpe                              # default HTML → one DMABUF frame
-//! cargo run -p demo-wpe -- --probe-only              # capability probe + exit
-//! cargo run -p demo-wpe -- --snapshot-test           # exit-1 if no frame within ~10 s
-//! cargo run -p demo-wpe -- --url https://example.com # real-page → one DMABUF frame
-//! ```
-
 #![cfg(target_os = "linux")]
 
 use std::process::ExitCode;
@@ -127,9 +97,6 @@ impl Args {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
 
-    // 1. Capability probe — same surface demo-linux6 prints. WPE's
-    //    capabilities are static (not host-dependent), so passing
-    //    `None` is fine.
     let caps = WebSurfaceCapabilities::probe(None);
     println!("backend: {:?}", caps.backend);
     println!("preferred mode: {:?}", caps.preferred_mode);
@@ -141,9 +108,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // 2. Construct the headless WPE producer. This is the step that
-    //    fails on a no-GPU / no-Wayland shell; map any failure to a
-    //    clean error rather than letting it panic.
     let data_dir = std::env::temp_dir().join("scrying-demo-wpe-data");
     let config = WpeProducerConfig::new(PhysicalSize::new(args.width, args.height), &data_dir);
     let mut producer = WpeProducer::new(config).map_err(|e| {
@@ -152,7 +116,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
     })?;
 
-    // 3. Navigate. demo-linux6 uses a 5 s nav timeout — match that.
     let nav_timeout = Duration::from_secs(5);
     if args.stress_test {
         producer.navigate_to_string(STRESS_HTML, nav_timeout)?;
@@ -168,13 +131,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             producer.navigate_to_string(DEFAULT_HTML, nav_timeout)?;
         }
     }
-    // Drain any queued navigation events so they don't leak across
-    // probe runs sharing the same temp data dir.
     while producer.poll_navigation_event().is_some() {}
 
-    // 4. Acquire one DMABUF frame, pumping the GLib main context
-    //    between retries (the `buffer-rendered` signal fires on that
-    //    context — same shape as `tests/wpe_input.rs::acquire_with_pump`).
     let frame_result = acquire_with_pump(&mut producer, FRAME_ACQUIRE_BUDGET);
     let frame = match frame_result {
         Ok(f) => f,
@@ -186,8 +144,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    // 5. Print plane metadata. `DmaBufImage` owns its descriptors and closes
-    // them when this frame leaves scope.
     match &frame {
         WebSurfaceFrame::Native(NativeFrame::DmaBufImage(img)) => {
             println!(
@@ -281,11 +237,6 @@ fn run_stress_test(producer: &mut WpeProducer) -> Result<(), Box<dyn std::error:
     }
 }
 
-/// Block-pump `glib::MainContext::default()` until `acquire_frame`
-/// returns a frame or `budget` elapses. Mirrors
-/// `scrying/tests/wpe_input.rs::acquire_with_pump`, with the timeout
-/// surfaced as a parameter (the test hard-codes 5 s; the demo gives
-/// itself 10 s for the first frame on a cold start).
 fn acquire_with_pump(
     producer: &mut WpeProducer,
     budget: Duration,
