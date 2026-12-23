@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 dpi.workspace = true
-image = "0.25"
+image = { version = "0.25", default-features = false, features = ["png"] }
 glib = ">=0.22.0, <0.23.0"
 scrying = { path = "../scrying", features = ["webkitgtk-fallback"] }
 

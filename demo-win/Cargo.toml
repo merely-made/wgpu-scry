@@ -7,7 +7,7 @@ license.workspace = true
 description = "Windows WebView2 composition runtime probe for scrying"
 
 [dependencies]
-image = ">=0.25.0, <0.26.0"
+image = { version = ">=0.25.0, <0.26.0", default-features = false, features = ["png"] }
 pollster = "0.4.0"
 wgpu = { workspace = true, features = ["metal"] }
 winit.workspace = true
