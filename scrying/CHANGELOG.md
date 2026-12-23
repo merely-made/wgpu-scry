@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.8.1 (unreleased)
+## Unreleased
+
+- Ask `image` for PNG only, plus TIFF on macOS, so a host no longer builds
+  every image codec through this crate. A host that decodes other formats
+  names them on its own `image` dependency.
+
+## [0.8.1](https://crates.io/crates/scrying/0.8.1) - 2026-12-09
 
 - crates.io keywords and categories. Metadata only; no API or behaviour
   change.
