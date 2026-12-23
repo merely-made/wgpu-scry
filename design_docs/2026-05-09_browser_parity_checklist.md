@@ -81,7 +81,7 @@ until a matching runtime result arrives. The backend split lives in the
 | Capability | macOS | Windows | Linux | Notes |
 | --- | --- | --- | --- | --- |
 | Mouse + scroll wheel (with modifiers) | ✅ | ✅ | ⚠ | GTK 4.1 native mouse passed `demo-linux --input-test`; WPE mouse and wheel receipts pass; GTK 6 input is JS-synthesized (`isTrusted=false`) |
-| Pointer / touch / pen synthesis | ✅ | ✅ | ⚠ | WPE pointer and pen paths work, but headless touch dispatch blocks; GTK 4.1 exposes partial native/mouse-shaped pointer paths; GTK 6 uses untrusted JS synthesis. See [backend parity matrix](../docs/parity-matrix.md) |
+| Pointer / touch / pen synthesis | ✅ | ✅ | ⚠ | WPE pointer and pen paths work, and touch is refused; GTK 4.1 exposes partial native/mouse-shaped pointer paths; GTK 6 uses untrusted JS synthesis. See [backend parity matrix](../docs/parity-matrix.md) |
 | Keyboard + IME (composition) | ✅ | 🟡 | ⚠ | GTK 4.1 `--input-test` delivered trusted keys and `--ime-test` verified focus/caret observability. GTK 6 page autofocus was trusted, but producer keys were untrusted and no composition/input followed. WPE keys were trusted, with `key="Unidentified"`; its probe also saw no composition/input. Linux preedit remains partial |
 | Cursor-change events (host mirrors WebKit cursor) | ✅ | ✅ | ⚠ | GTK 4.1 observed Pointer; GTK 6 mousemove reached the page but `poll_cursor_shape()` stayed None; WPE native pointer movement returned Pointer |
 | Drag-and-drop *in* (file / URL → page) | ✅ | ✅ | ⚠ | macOS and Windows emit `NavigationEvent::DropDetected` via a document drop bridge; Windows also has OLE `IDataObject` helpers. GTK 6 returned Ok for synthetic drag input but emitted untrusted dragenter/drop with zero files; WPE returned typed Unsupported |
@@ -159,7 +159,7 @@ until a matching runtime result arrives. The backend split lives in the
 - **Linux** has implemented WPE, WebKitGTK 4.1, and WebKitGTK 6.0
   producers. WPE/Vulkan has retained pixel, pointer, script, cookie, and
   post-input-frame release receipts at its fixed headless size. Headless
-  runtime resize is unsupported, touch dispatch is blocked, and multiple
+  runtime resize is unsupported, touch is refused, and multiple
   producers/process recovery need their own hosting solution. GTK producers
   deliver CPU frames; WebKitGTK 6.0 input is JS-synthesized and untrusted.
   Remaining ⏳ rows need backend-specific acceptance, not an inferred common

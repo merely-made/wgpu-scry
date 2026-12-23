@@ -5,6 +5,8 @@
 - Ask `image` for PNG only, plus TIFF on macOS, so a host no longer builds
   every image codec through this crate. A host that decodes other formats
   names them on its own `image` dependency.
+- WPE returns `Unsupported` for touch input. Sending a touch event used to
+  block the calling thread for good.
 
 ## [0.8.1](https://crates.io/crates/scrying/0.8.1) - 2026-12-09
 

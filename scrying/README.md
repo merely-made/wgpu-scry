@@ -13,13 +13,14 @@ the app's macOS **Screen Recording** permission and an explicit successful
 libraries plus a Vulkan-capable GPU bootstrap in a Wayland session. Scry
 returns `Unsupported` for runtime resize; a fresh page remains 1024×768 after
 a request for 320×240. Upstream WPE implements the headless resize vfunc, so
-this is the producer's fixed-render-target limit, not an absent upstream vfunc.
-Set the intended dimensions at construction. Touch dispatch can block and
-persistent browser profiles are unavailable. Two producers were constructed in
-one process and independently navigated; each returned its own DMABUF frame,
-but pixels were not compared. Repeated lifecycle behavior and more than two
-concurrent producers remain unverified. WPE has no native child-overlay or
-web-process recovery path. See the [WPE deployment
+this is the producer's fixed-render-target limit, not an absent upstream
+vfunc. Set the intended dimensions at construction. Touch input is refused
+with `Unsupported`, and persistent browser profiles are unavailable. Two
+producers were constructed in one process and independently navigated; each
+returned its own DMABUF frame, but pixels were not compared. Repeated
+lifecycle behavior and more than two concurrent producers remain unverified.
+WPE has no native child-overlay or web-process recovery path. See the [WPE
+deployment
 constraints](../docs/wpe-deployment.md#constraints-before-installing) before
 setup.
 

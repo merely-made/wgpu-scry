@@ -96,11 +96,12 @@ fresh `navigate_to_string` call. Reload returned Ok but did not emit the
 expected completion event on its own. See
 `Code/testing/wgpu-scry/linux-parity/gtk41-recovery-native.log`.
 
-[^wpe-touch]: Touch dispatch through `wpe_view_event` blocks indefinitely on
-headless WPE because its gesture-controller/screen state is absent. The
-producer's tested capability response reports touch unsupported, allowing a
-host to avoid entering the blocking path. Mouse and pen are unaffected. See
-[`docs/wpe-deployment.md#touch-input-hangs`](wpe-deployment.md#touch-input-hangs).
+[^wpe-touch]: `send_pointer_input` returns `Unsupported` for touch, and the
+producer's tested capability response reports touch unsupported. Dispatching a
+touch event through `wpe_view_event` would block indefinitely on headless WPE,
+because its gesture-controller/screen state is absent. Mouse and pen are
+unaffected. See
+[`docs/wpe-deployment.md#touch-input-is-refused`](wpe-deployment.md#touch-input-is-refused).
 
 [^wpe-key-input]: The native T-PC `wpe_input` gate now observes a page-side
 `keydown` with `isTrusted=true`; the current zero-keyval mapping arrives as

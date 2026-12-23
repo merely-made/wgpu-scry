@@ -62,14 +62,13 @@ pub(super) fn pointer_kind_to_wpe(kind: PointerEventKind) -> Option<(EventType, 
     }
 }
 
-pub(super) fn touch_kind_to_wpe(kind: PointerEventKind) -> Option<EventType> {
-    match kind {
-        PointerEventKind::Update => Some(EventType::TouchMove),
-        PointerEventKind::Down | PointerEventKind::Activate => Some(EventType::TouchDown),
-        PointerEventKind::Up => Some(EventType::TouchUp),
-        PointerEventKind::Leave | PointerEventKind::CaptureChanged => Some(EventType::TouchCancel),
-        _ => None,
+fn refuse_touch(device: PointerDevice) -> Result<(), WebSurfaceError> {
+    if device == PointerDevice::Touch {
+        return Err(WebSurfaceError::Unsupported(
+            "the headless WPE display has no gesture controller, so touch events would block",
+        ));
     }
+    Ok(())
 }
 
 fn modifier_flags(m: crate::KeyModifierFlags) -> Modifiers {
@@ -159,26 +158,9 @@ pub(super) fn dispatch_pointer(
     view: &wpe_platform::View,
     ev: &PointerInput,
 ) -> Result<(), WebSurfaceError> {
+    refuse_touch(ev.device)?;
     let (x, y) = (ev.point.0 as f64, ev.point.1 as f64);
     let none = Modifiers::empty();
-
-    if ev.device == PointerDevice::Touch {
-        let Some(ty) = touch_kind_to_wpe(ev.kind) else {
-            return Ok(());
-        };
-        let event = Event::touch_new(
-            ty,
-            view,
-            InputSource::Touchscreen,
-            0,
-            none,
-            ev.pointer_id,
-            x,
-            y,
-        );
-        view.event(&event);
-        return Ok(());
-    }
 
     let Some((ty, is_move)) = pointer_kind_to_wpe(ev.kind) else {
         return Ok(());
@@ -287,31 +269,12 @@ mod tests {
     }
 
     #[test]
-    fn touch_kind_translation() {
-        assert_eq!(
-            touch_kind_to_wpe(PointerEventKind::Down),
-            Some(EventType::TouchDown)
-        );
-        assert_eq!(
-            touch_kind_to_wpe(PointerEventKind::Activate),
-            Some(EventType::TouchDown)
-        );
-        assert_eq!(
-            touch_kind_to_wpe(PointerEventKind::Up),
-            Some(EventType::TouchUp)
-        );
-        assert_eq!(
-            touch_kind_to_wpe(PointerEventKind::Update),
-            Some(EventType::TouchMove)
-        );
-        assert_eq!(
-            touch_kind_to_wpe(PointerEventKind::Leave),
-            Some(EventType::TouchCancel)
-        );
-        assert_eq!(
-            touch_kind_to_wpe(PointerEventKind::CaptureChanged),
-            Some(EventType::TouchCancel)
-        );
-        assert_eq!(touch_kind_to_wpe(PointerEventKind::Enter), None);
+    fn only_touch_is_refused() {
+        assert!(matches!(
+            refuse_touch(PointerDevice::Touch),
+            Err(WebSurfaceError::Unsupported(_))
+        ));
+        assert!(refuse_touch(PointerDevice::Pen).is_ok());
+        assert!(refuse_touch(PointerDevice::Mouse).is_ok());
     }
 }
