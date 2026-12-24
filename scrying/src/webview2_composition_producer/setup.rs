@@ -456,6 +456,7 @@ impl WebView2CompositionProducer {
             permission_handler,
             download_registry,
             resource_handlers,
+            requests: Default::default(),
             default_context_menus_enabled,
             nav_starting_token,
             nav_completed_token,
@@ -470,6 +471,7 @@ impl WebView2CompositionProducer {
             web_message_token,
             web_resource_response_received_token,
             web_resource_requested_token: None,
+            page_starts_token: None,
             accelerator_key_pressed_token,
             cursor_changed_token,
         };

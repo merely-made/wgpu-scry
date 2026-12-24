@@ -35,6 +35,9 @@ impl Drop for WebView2CompositionProducer {
             if let Some(token) = self.web_resource_requested_token {
                 let _ = self.webview.remove_WebResourceRequested(token);
             }
+            if let Some(token) = self.page_starts_token {
+                let _ = self.webview.remove_NavigationStarting(token);
+            }
             let _ = self
                 .webview
                 .remove_WebMessageReceived(self.web_message_token);

@@ -47,6 +47,7 @@ listed in their mode descriptions.
 | Drag/drop | ✔ [^win-drag] | ✘ [^mac-drag] | ✔ [^gtk-drag] | ⚠ [^wk6-drag] | ✘ [^wpe-drag] |
 | Find-in-page | ✔ | ✔ | ✘ [^gtk-find-pdf] | ✘ [^wk6-find] | ✘ |
 | PDF rendering | ✔ | ✔ | ✘ [^gtk-find-pdf] | ✘ [^wk6-pdf] | ✘ |
+| Request filter (host decides per request) | ⚠ [^win-requests] | ✘ [^mac-requests] | ✘ | ✘ | ✘ |
 | Persistent profile isolation | ✔ | ✔ | ✔ [^gtk-profile] | ✔ [^wk6-profile] | ✘ [^wpe-profile] |
 | Process-isolation/recovery | ✔ | ✔ | ✔ [^gtk-process] | ✘ [^wk6-process] | ✘ [^wpe-process] |
 
@@ -73,6 +74,20 @@ was within ±8 of BGRA `[255, 144, 30, 255]`. Graft owns the foreign-queue
 acquire and registers the established `RESOURCE` state at the wgpu HAL
 boundary. See the full command and receipt in
 [`docs/wpe-deployment.md#wgpu-vulkan-pixel-correctness-receipt`](wpe-deployment.md#wgpu-vulkan-pixel-correctness-receipt).
+
+[^win-requests]: `set_request_filter` is asked about pages, frames, scripts,
+styles, images, fetches, beacons and the fetches of dedicated and service
+workers, and again at every redirect. Two gaps: WebView2 never asks about web
+sockets, and with
+`COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SHARED_WORKER` in the filter a
+shared worker on the second and later pages starts but its own requests never
+leave, so that source is left out. Run on O-PC on 2026-12-24 with
+`cargo test -p scrying --test webview2_request_filter -- --ignored`. Not run:
+fonts, media, and the older `AddWebResourceRequestedFilter` that a runtime
+without `ICoreWebView2_22` takes.
+
+[^mac-requests]: WKWebView takes compiled rule lists
+(`compile_and_apply_content_rule_list`) and never asks about a single request.
 
 [^gtk-resize]: On T-PC, each GTK backend accepted `resize(320×240)` with
 `Ok(())`, then returned a fresh CpuRgba frame at the original 480×320 after a

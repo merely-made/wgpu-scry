@@ -74,6 +74,9 @@ gbm = "0.18"
 pollster = "0.4"
 glib = ">=0.22.0, <0.23.0"
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+pollster = "0.4"
+
 [build-dependencies]
 pkg-config = "0.3"
 

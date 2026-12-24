@@ -6,6 +6,7 @@ mod cookies;
 mod downloads;
 mod input;
 mod navigation;
+mod requests;
 mod resources;
 mod settings;
 mod setup;
@@ -260,6 +261,7 @@ pub struct WebView2CompositionProducer {
     permission_handler: Arc<Mutex<Option<WebView2PermissionHandlerFn>>>,
     download_registry: Arc<Mutex<WebView2DownloadRegistry>>,
     resource_handlers: Arc<Mutex<HashMap<String, UrlSchemeHandlerFn>>>,
+    requests: requests::Requests,
     default_context_menus_enabled: Arc<AtomicBool>,
     nav_starting_token: i64,
     nav_completed_token: i64,
@@ -274,6 +276,7 @@ pub struct WebView2CompositionProducer {
     web_message_token: i64,
     web_resource_response_received_token: i64,
     web_resource_requested_token: Option<i64>,
+    page_starts_token: Option<i64>,
     accelerator_key_pressed_token: i64,
     cursor_changed_token: i64,
 }
@@ -489,6 +492,13 @@ impl crate::WebSurfaceProducer for WebView2CompositionProducer {
 
     fn poll_web_surface_event(&mut self) -> Option<WebSurfaceEvent> {
         WebView2CompositionProducer::poll_web_surface_event(self)
+    }
+
+    fn set_request_filter(
+        &mut self,
+        filter: Option<crate::RequestFilterFn>,
+    ) -> Result<(), WebSurfaceError> {
+        WebView2CompositionProducer::set_request_filter(self, filter)
     }
 
     fn set_cookie(&mut self, cookie: &crate::Cookie) -> Result<(), WebSurfaceError> {

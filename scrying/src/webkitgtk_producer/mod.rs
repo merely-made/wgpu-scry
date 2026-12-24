@@ -83,6 +83,7 @@ fn gtk_features() -> WebSurfaceFeatureCapabilities {
         profile_isolation: CapabilityStatus::Supported,
         process_recovery: CapabilityStatus::Supported,
         accessibility: CapabilityStatus::Unsupported(UnsupportedReason::PlatformNotImplemented),
+        request_filter: CapabilityStatus::Unsupported(UnsupportedReason::PlatformNotImplemented),
         degradation_reasons: vec![
             "the compatibility acquire_frame CPU snapshot pumps GTK; transfer-aware polling is asynchronous",
             "GTK cookie-change events and accessibility-tree export are not exposed by this producer.",

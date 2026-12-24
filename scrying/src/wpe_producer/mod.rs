@@ -118,6 +118,7 @@ fn wpe_features() -> WebSurfaceFeatureCapabilities {
                 UnsupportedReason::PlatformNotImplemented,
             ),
             accessibility: CapabilityStatus::Unsupported(UnsupportedReason::PlatformNotImplemented),
+            request_filter: CapabilityStatus::Unsupported(UnsupportedReason::PlatformNotImplemented),
             degradation_reasons: vec![
                 "WPE has no portable PNG page-snapshot operation.",
                 "WPE has no producer-owned Web Inspector or popup routing API.",

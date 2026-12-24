@@ -35,6 +35,7 @@ pub(crate) fn lock_fd_table() -> std::sync::MutexGuard<'static, ()> {
 }
 
 pub mod native_frame;
+mod request_filter;
 
 #[cfg(any(target_os = "macos", test))]
 mod latest_image_sample;
@@ -52,6 +53,7 @@ pub use native_frame::{
     ImportedTexture, InteropBackend, InteropError, MetalTextureRef, NativeFrame, NativeFrameKind,
     ProducerCapabilities, SyncMechanism, TextureImporter, UnsupportedReason, WgpuTextureImporter,
 };
+pub use request_filter::{PageRequest, RequestDecision, RequestFilterFn, RequestKind};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FrameTransfer {
@@ -242,6 +244,7 @@ pub struct WebSurfaceFeatureCapabilities {
     pub profile_isolation: CapabilityStatus,
     pub process_recovery: CapabilityStatus,
     pub accessibility: CapabilityStatus,
+    pub request_filter: CapabilityStatus,
     pub degradation_reasons: Vec<&'static str>,
 }
 
@@ -279,6 +282,7 @@ impl WebSurfaceFeatureCapabilities {
             profile_isolation: status(),
             process_recovery: status(),
             accessibility: status(),
+            request_filter: status(),
             degradation_reasons: vec![explanation],
         }
     }
@@ -450,6 +454,7 @@ fn webview2_features(imported_texture: &CapabilityStatus) -> WebSurfaceFeatureCa
         "WebView2 surfaces script execution failures as WebSurfaceError text; structured JavaScript exception fields are not preserved.",
         "WebView2 drag forwarding is exposed through concrete IDataObject methods, not the portable trait method.",
         "WebView2 accessibility-tree export is not exposed by this producer.",
+        "The WebView2 request filter does not see web sockets or a shared worker's own requests.",
     ];
     if let Some(reason) = host_reason {
         degradation_reasons.push(reason);
@@ -493,6 +498,9 @@ fn webview2_features(imported_texture: &CapabilityStatus) -> WebSurfaceFeatureCa
         profile_isolation: CapabilityStatus::Supported,
         process_recovery: CapabilityStatus::Supported,
         accessibility: CapabilityStatus::Unsupported(UnsupportedReason::PlatformNotImplemented),
+        request_filter: CapabilityStatus::Partial(
+            "WebView2 opens web sockets without asking the host, and asking about a shared worker's own requests stops the worker on later pages.",
+        ),
         degradation_reasons,
     }
 }
@@ -551,6 +559,7 @@ fn wkwebview_features() -> WebSurfaceFeatureCapabilities {
         profile_isolation: CapabilityStatus::Supported,
         process_recovery: CapabilityStatus::Supported,
         accessibility: CapabilityStatus::Unsupported(UnsupportedReason::PlatformNotImplemented),
+        request_filter: CapabilityStatus::Unsupported(UnsupportedReason::PlatformNotImplemented),
         degradation_reasons,
     }
 }
@@ -1231,6 +1240,16 @@ pub trait WebSurfaceProducer {
 
     fn poll_web_surface_event(&mut self) -> Option<WebSurfaceEvent> {
         None
+    }
+
+    fn set_request_filter(
+        &mut self,
+        filter: Option<RequestFilterFn>,
+    ) -> Result<(), WebSurfaceError> {
+        let _ = filter;
+        Err(WebSurfaceError::Unsupported(
+            "WebSurfaceProducer::set_request_filter is not implemented for this platform",
+        ))
     }
 
     fn set_cookie(&mut self, cookie: &Cookie) -> Result<(), WebSurfaceError> {

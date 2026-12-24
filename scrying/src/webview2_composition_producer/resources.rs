@@ -30,42 +30,41 @@ impl WebView2CompositionProducer {
         Ok(())
     }
 
-    fn ensure_web_resource_requested_handler(&mut self) -> Result<(), WebSurfaceError> {
+    pub(super) fn ensure_web_resource_requested_handler(&mut self) -> Result<(), WebSurfaceError> {
         if self.web_resource_requested_token.is_some() {
             return Ok(());
         }
 
         let handlers = self.resource_handlers.clone();
+        let requests = self.requests.clone();
         let environment = self.environment.clone();
-        let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        let handler = WebResourceRequestedEventHandler::create(Box::new(move |webview, args| {
             if let Some(args) = args {
                 let request = unsafe { args.Request()? };
                 let mut uri = PWSTR::null();
                 unsafe { request.Uri(&mut uri)? };
                 let url = unsafe { consume_pwstr(uri) };
-                let Some(host) = virtual_host_from_https_url(&url) else {
-                    return Ok(());
+                let handler = virtual_host_from_https_url(&url).and_then(|host| {
+                    let handlers = handlers.lock().ok()?;
+                    handlers.get(&host).cloned()
+                });
+                let Some(handler) = handler else {
+                    return requests.answer(webview.as_ref(), &environment, &args, url);
                 };
-                let handler = handlers
-                    .lock()
-                    .ok()
-                    .and_then(|handlers| handlers.get(&host).cloned());
-                if let Some(handler) = handler {
-                    let response = handler(&url);
-                    let stream = stream_from_bytes(&response.body)?;
-                    let headers = web_resource_headers(&response);
-                    let reason = CoTaskMemPWSTR::from("OK");
-                    let headers = CoTaskMemPWSTR::from(headers.as_str());
-                    let web_response = unsafe {
-                        environment.CreateWebResourceResponse(
-                            &stream,
-                            200,
-                            *reason.as_ref().as_pcwstr(),
-                            *headers.as_ref().as_pcwstr(),
-                        )?
-                    };
-                    unsafe { args.SetResponse(&web_response)? };
-                }
+                let response = handler(&url);
+                let stream = stream_from_bytes(&response.body)?;
+                let headers = web_resource_headers(&response);
+                let reason = CoTaskMemPWSTR::from("OK");
+                let headers = CoTaskMemPWSTR::from(headers.as_str());
+                let web_response = unsafe {
+                    environment.CreateWebResourceResponse(
+                        &stream,
+                        200,
+                        *reason.as_ref().as_pcwstr(),
+                        *headers.as_ref().as_pcwstr(),
+                    )?
+                };
+                unsafe { args.SetResponse(&web_response)? };
             }
             Ok(())
         }));

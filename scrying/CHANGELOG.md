@@ -5,6 +5,11 @@
 - Ask `image` for PNG only, plus TIFF on macOS, so a host no longer builds
   every image codec through this crate. A host that decodes other formats
   names them on its own `image` dependency.
+- `WebSurfaceProducer::set_request_filter` puts each request of a page to the
+  host, which lets it pass, blocks it or sends it to another address. WebView2
+  has it; its web sockets and a shared worker's own requests are not asked
+  about. The new `WebSurfaceFeatureCapabilities::request_filter` says so. The
+  WebKit producers answer `Unsupported`.
 - WPE returns `Unsupported` for touch input. Sending a touch event used to
   block the calling thread for good.
 
