@@ -11,7 +11,7 @@ name = "demo-mac"
 path = "src/main.rs"
 
 [dependencies]
-image = "0.25"
+image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "0.4.0"
 raw-window-handle.workspace = true
 wgpu = { workspace = true, features = ["metal"] }

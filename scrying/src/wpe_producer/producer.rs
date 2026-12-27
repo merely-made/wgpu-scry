@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -17,9 +11,6 @@ use crate::{
 
 use super::WpeProducerConfig;
 
-/// The one authoritative event stream for a WPE web surface. Native WPE
-/// callbacks all run on the producer's affine GLib context, so this local
-/// queue preserves their callback order without a cross-thread channel.
 #[cfg(feature = "wpe")]
 pub(super) type WebSurfaceEventQueue =
     std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<WebSurfaceEvent>>>;
@@ -40,32 +31,14 @@ fn pop_legacy_web_message(
     Some(message)
 }
 
-/// Owned GObject handles for the WPE headless producer.
-///
-/// All fields live as long as the `WpeProducer` that contains them.
-///
-/// `webview` and `main_context` are held for their Drop / pump side effects
-/// (the field-Drop of `webview` releases the WebView's refs on display and
-/// network-session; `main_context` is pumped by acquire/navigate helpers in
-/// tests and in 4c.3). Their fields are not read directly here.
 #[cfg(feature = "wpe")]
 #[allow(dead_code)]
 pub(super) struct WpeHandles {
-    /// Owns the WebKitWebView (and, transitively, the bound headless display
-    /// and ephemeral network session).
     pub webview: wpe_webkit::WebView,
-    /// The webview's WPEView, which input events are dispatched to.
     pub view: wpe_platform::View,
-    /// GLib main context the producer is affine to; pumped by
-    /// acquire/navigate calls.
     pub main_context: glib::MainContext,
 }
 
-/// Linux WPE producer — constructs and owns a headless WPEPlatform display,
-/// a `WebKitWebView` bound to that display, and the associated `WPEView`.
-/// Frames arrive as DMABUF exports that scrying imports through wgpu's Vulkan
-/// external-memory path. All GObject lifetime management is handled internally;
-/// callers interact only through the `WebSurfaceProducer` trait.
 pub struct WpeProducer {
     pub(super) capabilities: WebSurfaceCapabilities,
     pub(super) offset: (f32, f32),
@@ -79,42 +52,17 @@ pub struct WpeProducer {
     pub(super) pending_wpe_buffer: PendingWpeBufferSlot,
     #[cfg_attr(not(feature = "wpe"), allow(dead_code))]
     pub(super) frame_timeout: std::time::Duration,
-    /// Monotonic frame counter shared with the `buffer-rendered` closure (which
-    /// owns only a clone, not `&mut self`). Each submitted frame stamps the
-    /// pre-increment value + 1.
     pub(super) generation: Arc<AtomicU64>,
     #[cfg(feature = "wpe")]
     pub(super) handles: WpeHandles,
     #[cfg(feature = "wpe")]
     pub(super) nav_state: std::rc::Rc<std::cell::RefCell<super::navigation::NavState>>,
-    /// Authoritative, callback-ordered stream. Navigation and page messages
-    /// are also copied into their legacy queues for existing callers.
     #[cfg(feature = "wpe")]
     pub(super) web_surface_events: WebSurfaceEventQueue,
-    /// Incoming page→host messages drained by `poll_web_message` /
-    /// `wait_for_web_message` (Task 4). Pushed from the
-    /// `script-message-received::scry` signal closure installed in
-    /// `script_message::install`. Single-threaded RefCell — closure and
-    /// drainers both run on the producer's main-context thread.
     #[cfg(feature = "wpe")]
     pub(super) web_messages: std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<String>>>,
-    /// Latest [`crate::CursorShape`] reported by the WebView's
-    /// `mouse-target-changed` signal, drained by `poll_cursor_shape`
-    /// (trait) or `wait_for_cursor_shape` (inherent). Single-slot:
-    /// successive moves over the same element are de-duplicated by
-    /// the install closure so the slot only churns on genuine context
-    /// changes. Single-threaded RefCell — closure and drainers both
-    /// run on the producer's main-context thread.
     #[cfg(feature = "wpe")]
     pub(super) cursor_shape: std::rc::Rc<std::cell::RefCell<Option<crate::CursorShape>>>,
-    /// Monotonic `DownloadId` allocator shared with the
-    /// `download-started` closure (which holds no `&mut self`). Each
-    /// new download pre-increments and stamps the resulting value.
-    /// Kept on the producer so a future inherent helper that needs to
-    /// peek at "next id" can do so without going through the closure.
-    /// Currently read only via the cloned `Rc` captured in the
-    /// download-started closure; the field itself is held for the
-    /// producer's lifetime as the canonical owner of that allocator.
     #[cfg(feature = "wpe")]
     #[allow(dead_code)]
     pub(super) next_download_id: std::rc::Rc<std::cell::Cell<u64>>,
@@ -127,8 +75,6 @@ pub(super) struct CpuFrame {
     pub generation: u64,
 }
 
-/// The current WPE buffer, retained for a synchronous CPU fallback. Only the
-/// producer's GLib thread touches it, like the buffer object itself.
 #[cfg(feature = "wpe")]
 pub(super) type PendingWpeBufferSlot = std::rc::Rc<std::cell::RefCell<Option<PendingWpeBuffer>>>;
 
@@ -139,12 +85,6 @@ pub(super) struct PendingWpeBuffer {
     pub has_native_frame: bool,
 }
 
-/// The single-slot frame channel a producer's render callback writes into.
-///
-/// Cloned into the `buffer-rendered` glib closure so the callback (which holds
-/// no `&mut WpeProducer`) can publish frames and advance the shared generation.
-/// `submit` drops any frame it evicts so a consumer that falls behind the
-/// producer cannot leak its owned descriptors.
 #[derive(Clone)]
 pub(super) struct FrameSink {
     pub pending: Arc<Mutex<Option<DmaBufImage>>>,
@@ -156,15 +96,11 @@ pub(super) struct FrameSink {
     pub cpu_requested: Arc<AtomicBool>,
     #[cfg(feature = "wpe")]
     pub pending_wpe_buffer: PendingWpeBufferSlot,
-    /// Read only by the `buffer-rendered` closure (wpe-only); without the `wpe`
-    /// feature `enqueue_dmabuf_frame` stamps the generation directly on the
-    /// producer, so the sink's copy is unread there.
     #[cfg_attr(not(feature = "wpe"), allow(dead_code))]
     pub generation: Arc<AtomicU64>,
 }
 
 impl FrameSink {
-    /// Store a new frame; dropping an evicted stale frame closes its custody.
     pub fn submit(&self, frame: DmaBufImage) {
         let mut slot = match self.pending.lock() {
             Ok(s) => s,
@@ -200,10 +136,6 @@ impl WpeProducer {
         Self::new_with_url_schemes(config, std::collections::HashMap::new())
     }
 
-    /// Construct the producer with custom URL scheme handlers registered
-    /// against a fresh `WebKitWebContext` BEFORE the `WebView` is built —
-    /// so the very first navigation can already resolve `myapp://...`
-    /// URIs. Mirrors `WebKitGtkProducer::new_with_url_schemes`.
     #[cfg(feature = "wpe")]
     pub fn new_with_url_schemes(
         config: WpeProducerConfig,
@@ -216,9 +148,6 @@ impl WpeProducer {
                 config.size.width, config.size.height
             )));
         }
-        // WebKit initializes WTF's main thread here. On current WPE it aborts
-        // if that initialization happens on a worker, so refuse before FFI.
-        // SAFETY: gettid/getpid have no arguments or pointer obligations.
         if unsafe { libc::gettid() != libc::getpid() } {
             return Err(WebSurfaceError::Platform(
                 "WPE producers must be constructed on the process main thread".into(),
@@ -240,10 +169,6 @@ impl WpeProducer {
             std::rc::Rc::new(std::cell::RefCell::new(None));
         super::cursor::install(&webview, &cursor_shape);
 
-        // Download lifecycle bridge (4c.5.f). Under WPE 2.0's
-        // ENABLE_2022_GLIB_API the `download-started` signal lives on
-        // the WebView's NetworkSession, not the WebContext (downloads.rs
-        // module doc, deviation #1).
         let next_download_id = std::rc::Rc::new(std::cell::Cell::new(0u64));
         if let Some(session) = wpe_webkit::WebViewExt::network_session(&webview) {
             super::downloads::install(
@@ -276,9 +201,6 @@ impl WpeProducer {
             cursor_shape,
             next_download_id,
         };
-        // Wire the WPEView frame seam now that the producer (and thus its
-        // shared FrameSink) exists. The connection persists on the view for the
-        // producer's lifetime (the webview keeps the view alive).
         super::headless::connect_buffer_rendered(&producer.handles.view, producer.frame_sink());
         Ok(producer)
     }
@@ -303,12 +225,6 @@ impl WpeProducer {
         })
     }
 
-    /// Queue a DMABUF frame from the WPE backend callback.
-    ///
-    /// This is the seam the Linux FFI bridge should call when
-    /// `WPEViewBackendDMABuf` exports a fresh buffer. It is public so a Linux
-    /// smoke harness can inject a known frame before the real callback bridge
-    /// is complete.
     pub fn enqueue_dmabuf_frame(&mut self, mut frame: DmaBufImage) -> Result<(), WebSurfaceError> {
         if frame.size.width == 0 || frame.size.height == 0 {
             return Err(WebSurfaceError::Platform(
@@ -326,14 +242,10 @@ impl WpeProducer {
         } else {
             SyncMechanism::None
         });
-        // Route through the shared sink; stale frames are dropped and close
-        // their descriptors through DmaBufImage's ownership.
         self.frame_sink().submit(frame);
         Ok(())
     }
 
-    /// The shared single-slot frame channel + generation counter, cloneable for
-    /// the `buffer-rendered` closure (which holds no `&mut self`).
     pub(super) fn frame_sink(&self) -> FrameSink {
         FrameSink {
             pending: self.pending_frame.clone(),
@@ -390,7 +302,6 @@ impl WpeProducer {
         }))
     }
 
-    /// Non-blocking acquire. Returns the newest queued DMABUF frame, if any.
     pub fn try_acquire_frame(&mut self) -> Result<Option<WebSurfaceFrame>, WebSurfaceError> {
         let Some(frame) = self
             .pending_frame
@@ -414,29 +325,16 @@ impl WpeProducer {
 
 #[cfg(feature = "wpe")]
 impl WpeProducer {
-    /// Non-blocking HTML load. Companion `wait_for_load` (or the trait's
-    /// `navigate_to_string`) drives completion.
-    ///
-    /// Clears prior `finished`/`failed` state via `arm_navigation` before
-    /// the load, so back-to-back `load_html(...); wait_for_load(...)` works
-    /// the second time too. Mirrors `webkitgtk_producer::Producer::load_html`.
     pub fn load_html(&self, html: &str, base_uri: Option<&str>) {
         super::navigation::arm_navigation(&self.nav_state);
         wpe_webkit::WebViewExt::load_html(&self.handles.webview, html, base_uri);
     }
 
-    /// Non-blocking URI load. Companion `wait_for_load` (or the trait's
-    /// `navigate_to_url`) drives completion.
-    ///
-    /// Clears prior `finished`/`failed` state via `arm_navigation` before
-    /// the load. Mirrors `webkitgtk_producer::Producer::load_uri`.
     pub fn load_uri(&self, uri: &str) {
         super::navigation::arm_navigation(&self.nav_state);
         wpe_webkit::WebViewExt::load_uri(&self.handles.webview, uri);
     }
 
-    /// Pump the producer's main context until the most recent navigation
-    /// finishes or `timeout` elapses.
     pub fn wait_for_load(
         &self,
         timeout: std::time::Duration,
@@ -444,13 +342,6 @@ impl WpeProducer {
         super::navigation::wait_for_load(&self.handles.main_context, &self.nav_state, timeout)
     }
 
-    /// Pump the producer's main context until a page → host JS message
-    /// arrives or `timeout` elapses. Returns `None` on timeout.
-    ///
-    /// Useful for hosts that don't drive their own glib main loop but
-    /// need to block briefly waiting for `window.chrome.webview.postMessage`
-    /// to land — runtime smokes, scripted tests, request/response patterns.
-    /// Non-blocking callers should use the `poll_web_message` trait method.
     pub fn wait_for_web_message(&self, timeout: std::time::Duration) -> Option<String> {
         let ctx = &self.handles.main_context;
         let deadline = std::time::Instant::now() + timeout;
@@ -469,9 +360,6 @@ impl WpeProducer {
 
 impl Drop for WpeProducer {
     fn drop(&mut self) {
-        // `DmaBufImage` owns every descriptor in a queued frame, so normal
-        // field drop closes it after the callback-owned WPE handles are torn
-        // down. Keep the pending-frame field before handles for that order.
     }
 }
 
@@ -671,7 +559,6 @@ impl WebSurfaceProducer for WpeProducer {
     ) -> Result<(), WebSurfaceError> {
         #[cfg(feature = "wpe")]
         {
-            // `load_html` arms the nav state internally — no double-arm here.
             WpeProducer::load_html(self, html, None);
             self.wait_for_load(timeout)
         }
@@ -691,7 +578,6 @@ impl WebSurfaceProducer for WpeProducer {
     ) -> Result<(), WebSurfaceError> {
         #[cfg(feature = "wpe")]
         {
-            // `load_uri` arms the nav state internally — no double-arm here.
             self.load_uri(url);
             self.wait_for_load(timeout)
         }
@@ -705,10 +591,6 @@ impl WebSurfaceProducer for WpeProducer {
     }
 
     fn set_cookie(&mut self, cookie: &crate::Cookie) -> Result<(), WebSurfaceError> {
-        // The inherent set_cookie lives in the `wpe`-gated cookies module;
-        // without the feature this call would resolve back to this trait
-        // method and recurse forever (rustc catches it as unconditional
-        // recursion on non-wpe builds).
         #[cfg(feature = "wpe")]
         {
             WpeProducer::set_cookie(self, cookie)
@@ -722,13 +604,6 @@ impl WebSurfaceProducer for WpeProducer {
         }
     }
 
-    /// Report resize as unsupported until the headless WPE backend can change
-    /// its effective render-target dimensions.
-    ///
-    /// WPE 2.52.3's headless toplevel accepts `wpe_toplevel_resize`, but the
-    /// next `DmaBufImage` retains the backend's fixed dimensions (observed as
-    /// 1024x768). Returning success would make `self.size` disagree with the
-    /// frame presented to the host.
     fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), WebSurfaceError> {
         if size.width == 0 || size.height == 0 {
             return Err(WebSurfaceError::Platform(format!(
@@ -866,34 +741,15 @@ impl WebSurfaceProducer for WpeProducer {
         }
     }
 
-    // `send_drag_input` intentionally falls through to the trait default
-    // (`Err(Unsupported)`). This matches macOS and Windows: drag-from-host
-    // into a webview is a capture-mode-wide limitation across all of
-    // scrying's backends. The macOS `wkwebview_producer::trait_impl`
-    // documents the constraint precisely: "capture-mode drag forwarding
-    // requires NSDraggingInfo synthesis (SPI); overlay-mode drag works
-    // automatically through AppKit's responder chain without producer
-    // involvement." Windows' `webview2_composition_producer` similarly
-    // leaves the default in place. WPE has no overlay mode at all (the
-    // producer is purely offscreen/headless today), so the capture-mode
-    // gap is structural, not a feature to implement here. When a future
-    // host needs OS-level drag-from-host semantics it'll have to inject
-    // HTML5 drag/drop DOM events through the JS message bridge (a 4c.5
-    // surface) — the producer trait is reserved for that approach.
-
     fn post_web_message(&mut self, message: &str) -> Result<(), WebSurfaceError> {
         #[cfg(feature = "wpe")]
         {
-            // Build: window.chrome.webview.__scryDispatch(<escaped message>);
-            // The chrome.webview shim is injected at document-start by
-            // script_message::install, so __scryDispatch is always available.
             let escaped = super::script_message::escape_for_js(message);
             let script = format!(
                 "window.chrome && window.chrome.webview && \
                  window.chrome.webview.__scryDispatch && \
                  window.chrome.webview.__scryDispatch({escaped});"
             );
-            // Fire-and-forget: the evaluation result is not observed.
             wpe_webkit::WebViewExt::evaluate_javascript(
                 &self.handles.webview,
                 &script,
@@ -986,25 +842,18 @@ mod fd_tests {
     use crate::native_frame::{DmaBufImage, DmaBufPlane, SyncMechanism};
     use std::os::fd::{FromRawFd, OwnedFd};
 
-    /// Open a one-shot pipe fd we can watch for closure. Closes the write
-    /// end so only the read end is observable.
     fn pipe_fd() -> i32 {
         let mut fds = [0i32; 2];
-        // SAFETY: `fds` is a live two-element array, as pipe expects.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        // SAFETY: closes the write end, which this test owns and does not use again.
-        unsafe { libc::close(fds[1]) }; // close write end, keep read end
+        unsafe { libc::close(fds[1]) };
         fds[0]
     }
 
-    /// True iff the fd is still open in this process.
     fn fd_open(fd: i32) -> bool {
-        // SAFETY: F_GETFD only queries the descriptor table.
         unsafe { libc::fcntl(fd, libc::F_GETFD) != -1 }
     }
 
     fn frame_with_fd(fd: i32) -> DmaBufImage {
-        // SAFETY: callers pass a pipe descriptor this test owns and hands over once.
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
         DmaBufImage::from_owned_buffers(
             dpi::PhysicalSize::new(4, 4),
@@ -1035,7 +884,7 @@ mod fd_tests {
         let stale_fd = pipe_fd();
         sink.submit(frame_with_fd(stale_fd));
         let fresh_fd = pipe_fd();
-        sink.submit(frame_with_fd(fresh_fd)); // evicts stale -> must close stale_fd
+        sink.submit(frame_with_fd(fresh_fd));
         assert!(
             !fd_open(stale_fd),
             "stale frame's fd must be closed on eviction"
@@ -1043,9 +892,6 @@ mod fd_tests {
         assert!(fd_open(fresh_fd), "fresh frame's fd must remain open");
     }
 
-    // Gated to the non-wpe build so this test exercises Drop without
-    // initializing WebKit/GPU runtime state. The Drop logic itself is
-    // feature-independent; native WPE coverage lives in a separate target.
     #[cfg(not(feature = "wpe"))]
     #[test]
     fn dropping_producer_closes_unconsumed_fd() {
@@ -1058,9 +904,7 @@ mod fd_tests {
                 std::env::temp_dir(),
             ))
             .expect("non-wpe stub constructor must succeed");
-            // Inject an unconsumed frame directly into the producer's slot.
             *producer.pending_frame.lock().unwrap() = Some(frame_with_fd(leftover_fd));
-            // (producer goes out of scope here -> Drop must close the fd)
         }
         assert!(
             !fd_open(leftover_fd),

@@ -17,11 +17,6 @@ license = "MPL-2.0"
 repository = "https://github.com/merely-made/wgpu-scry"
 version = "0.1.0"
 
-# Demo/default pins. The scrying library carries feature-selected wgpu
-# dependencies so hosts on adjacent majors do not have to move in lockstep.
-# This pin must track scrying's default row: demo-win and demo-mac take
-# `wgpu.workspace = true` AND `scrying` with default features, so a mismatch
-# puts two wgpu majors in one demo graph.
 [workspace.dependencies]
 wgpu = "30.0.2"
 winit = "0.30.13"

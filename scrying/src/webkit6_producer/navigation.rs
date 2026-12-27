@@ -1,15 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Navigation: `load_uri` / `load_html` with main-loop-pumped completion waits.
-//!
-//! Same shape as the GTK 3 producer's
-//! [`crate::webkitgtk_producer::navigation`]. Signal names + payloads
-//! line up across the two WebKitGTK lines.
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -128,15 +116,6 @@ impl WebKit6Producer {
         self.nav_state.borrow().committed_uri.clone()
     }
 
-    /// Pump the GTK 4 main loop until a [`NavigationEvent`] matching
-    /// `predicate` arrives or `timeout` elapses. Drains non-matching
-    /// events along the way (they're dropped), so callers should
-    /// register interest before driving whatever action would
-    /// trigger the wait.
-    ///
-    /// Mirrors `WebKitGtkProducer::wait_for_navigation_event` — same
-    /// shape as the GTK 3 precedent, retargeted to GTK 4's
-    /// `glib::MainContext::iteration(false)` pump.
     pub fn wait_for_navigation_event<F: Fn(&NavigationEvent) -> bool>(
         &self,
         timeout: Duration,

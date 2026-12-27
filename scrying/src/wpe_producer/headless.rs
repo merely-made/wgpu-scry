@@ -1,28 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Headless WPE display + WebView construction (Phase 4c.2).
-//!
-//! Constructs a self-owned `WPEDisplayHeadless` and a `WebKitWebView` bound
-//! to it through the wpe-webkit builder's construct properties.
-//!
-//! An ephemeral `WebKitNetworkSession` is supplied at construction time so
-//! WebKit does not auto-create a persistent on-disk `WebsiteDataStore` whose
-//! destructor asserts during process teardown (`atexit`).
-//!
-//! ## Runtime test isolation
-//!
-//! Standing up a headless `WPEDisplay` + `WebKitWebView` initializes
-//! process-global WebKit state. A 2026-12-05 native probe constructed two
-//! producers in one process, independently navigated them, and received a
-//! DMABUF frame from each. Pixel equality, repeated construct/drop behavior,
-//! and more than two concurrent producers remain unqualified. Keep runtime
-//! cases in separate `tests/` integration targets so their WebKit state and
-//! teardown stay isolated.
-
 use std::collections::HashMap;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
@@ -36,12 +11,6 @@ use super::ffi;
 use crate::native_frame::{DmaBufImage, DmaBufPlane, SyncMechanism};
 use crate::{UrlSchemeHandlerFn, WebSurfaceError};
 
-/// Deadline-bounded glib MainContext pump.
-///
-/// Iterates the supplied `ctx` non-blockingly until `cond` returns true or the
-/// deadline elapses. Mirrors the GTK/WebKit6 producers' helpers; small sleep
-/// between iterations keeps this off a hot spin while still being responsive
-/// to incoming WPE callbacks.
 #[allow(dead_code)]
 pub(super) fn pump_until(
     ctx: &glib::MainContext,
@@ -54,30 +23,21 @@ pub(super) fn pump_until(
                 "WPE main-loop pump deadline exceeded",
             ));
         }
-        ctx.iteration(false); // process pending events, non-blocking
+        ctx.iteration(false);
         std::thread::sleep(Duration::from_millis(2));
     }
     Ok(())
 }
 
-/// Construct a headless `WPEDisplay` and a `WebKitWebView` bound to it, and
-/// return the WebView with its `WPEView`.
-///
-/// An ephemeral network session keeps WebKit from creating a persistent
-/// default `WebsiteDataStore`, whose destructor asserts during `atexit`.
-/// `url_schemes` are registered on a fresh `WebContext` before the WebView is
-/// built, so the very first navigation can already resolve custom schemes.
 pub(super) fn build_producer_view(
     url_schemes: HashMap<String, UrlSchemeHandlerFn>,
 ) -> Result<(WebView, wpe_platform::View), WebSurfaceError> {
-    // SAFETY: takes no arguments and returns a transfer-full display or null.
     let raw_display = unsafe { ffi::wpe_display_headless_new() };
     if raw_display.is_null() {
         return Err(WebSurfaceError::Platform(
             "wpe_display_headless_new() returned null; no headless WPE display available".into(),
         ));
     }
-    // SAFETY: `raw_display` is a non-null transfer-full WPEDisplay, adopted once.
     let display: wpe_platform::Display = unsafe { from_glib_full(raw_display) };
 
     let context = WebContext::new();
@@ -101,9 +61,6 @@ pub(super) fn build_producer_view(
     Ok((webview, view))
 }
 
-/// Convert a rendered `WPEBufferDMABuf` into a producer-owned [`DmaBufImage`]
-/// by duplicating each plane fd, so the imported texture owns descriptors
-/// independent of WPE's buffer pool.
 fn dmabuf_to_image(dmabuf: &BufferDMABuf) -> Option<DmaBufImage> {
     let (width, height) = (dmabuf.width(), dmabuf.height());
     if width <= 0 || height <= 0 || dmabuf.n_planes() == 0 {
@@ -116,30 +73,24 @@ fn dmabuf_to_image(dmabuf: &BufferDMABuf) -> Option<DmaBufImage> {
         if fd < 0 {
             return None;
         }
-        // SAFETY: `fd` is a live plane descriptor the WPE buffer owns while
-        // `dmabuf` is borrowed for this call.
         unsafe { BorrowedFd::borrow_raw(fd) }
             .try_clone_to_owned()
             .ok()
     })?;
     DmaBufImage::from_owned_buffers(
         dpi::PhysicalSize::new(width as u32, height as u32),
-        // WPE's default headless buffer is BGRA.
         wgpu::TextureFormat::Bgra8UnormSrgb,
         dmabuf.format(),
         dmabuf.modifier(),
         buffers,
         planes,
-        0, // assigned on submit
+        0,
         SyncMechanism::None,
         None,
     )
     .ok()
 }
 
-/// Duplicate a set of borrowed DMABUF plane descriptors into a new owned
-/// descriptor table and index-only plane metadata. Each duplicate is an
-/// [`OwnedFd`] from the start, so a later failure closes the earlier ones.
 fn duplicate_plane_fds(
     source_planes: impl IntoIterator<Item = (i32, u32, u32)>,
     mut duplicate: impl FnMut(i32) -> Option<OwnedFd>,
@@ -153,13 +104,6 @@ fn duplicate_plane_fds(
     Some((buffers, planes))
 }
 
-/// Connect the `WPEView::buffer-rendered` frame seam.
-///
-/// The closure duplicates native plane fds and retains one reference to the
-/// current WPE buffer for a synchronous CPU fallback. WPE's headless view owns
-/// buffer-release notification and releases the previous committed buffer
-/// before delivering the next `buffer-rendered` callback; Scry never calls
-/// `wpe_view_buffer_released` itself.
 pub(super) fn connect_buffer_rendered(view: &wpe_platform::View, sink: super::producer::FrameSink) {
     use std::sync::atomic::Ordering;
     use wpe_platform::ViewExt;
@@ -194,9 +138,6 @@ pub(super) fn connect_buffer_rendered(view: &wpe_platform::View, sink: super::pr
     });
 }
 
-/// Copy one readable current WPE buffer into tightly packed RGBA. WPE 2.54's
-/// pixel API supports GBM-backed ARGB/XRGB DMABUFs and ARGB SHM buffers;
-/// unsupported builds/formats return a runtime error.
 pub(super) fn buffer_to_cpu_frame(
     buffer: &wpe_platform::Buffer,
 ) -> Result<super::producer::CpuFrame, String> {
@@ -206,7 +147,6 @@ pub(super) fn buffer_to_cpu_frame(
             "WPE buffer has invalid dimensions {width}x{height}"
         ));
     }
-    // DRM_FORMAT_ARGB8888 and DRM_FORMAT_XRGB8888 as DRM FourCC values.
     const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241;
     const DRM_FORMAT_XRGB8888: u32 = 0x3432_5258;
     let opaque_alpha = if let Some(dmabuf) = buffer.downcast_ref::<BufferDMABuf>() {
@@ -240,7 +180,6 @@ pub(super) fn buffer_to_cpu_frame(
     }
     let mut rgba = vec![0; expected];
     for (src, dst) in bytes.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
-        // ARGB8888/XRGB8888 are little-endian BGRA/BGRX byte order.
         dst[0] = src[2];
         dst[1] = src[1];
         dst[2] = src[0];
@@ -255,11 +194,6 @@ pub(super) fn buffer_to_cpu_frame(
     })
 }
 
-/// Snapshot the retained current buffer without pumping the GLib context.
-/// This must run synchronously after a native import failure, before the host
-/// can pump a later `buffer-rendered` event that advances WPE's committed
-/// buffer. The retained reference is dropped after the pixel copy; release
-/// notification remains owned by the WPE headless view.
 pub(super) fn take_retained_buffer_cpu_frame(
     sink: &super::producer::FrameSink,
 ) -> Option<Result<super::producer::CpuFrame, String>> {
@@ -295,20 +229,12 @@ mod tests {
         assert!(result.is_none());
         assert!(first_duplicate.get() >= 0);
         assert_eq!(
-            // SAFETY: F_GETFD only queries the descriptor table.
             unsafe { libc::fcntl(first_duplicate.get(), libc::F_GETFD) },
             -1,
             "the first successful duplicate must close after the next dup fails"
         );
     }
 
-    /// End-to-end runtime smoke for 4c.3: construct a headless producer,
-    /// navigate to an inline page, assert load completes, acquire a real
-    /// `DmaBufImage`, then verify that the fixed-size headless backend rejects
-    /// resize rather than reporting a size it did not apply.
-    ///
-    /// Keep this WPE runtime case isolated until repeated construct/drop and
-    /// cross-view behavior have dedicated coverage (see module doc).
     #[test]
     #[ignore = "needs a headless WPE display (GPU + Wayland); run manually"]
     fn navigate_resize_and_render() {
@@ -320,7 +246,6 @@ mod tests {
         let config = WpeProducerConfig::new(PhysicalSize::new(256, 256), std::env::temp_dir());
         let mut producer = WpeProducer::new(config).expect("construct headless producer");
 
-        // --- 1. Navigate + assert first frame ---
         producer
             .navigate_to_string(
                 "<body style='margin:0;background:#1e90ff'></body>",
@@ -328,7 +253,6 @@ mod tests {
             )
             .expect("navigate_to_string");
 
-        // Drain navigation events so poll_navigation_event paths are exercised.
         let mut nav_events = Vec::new();
         while let Some(e) = producer.poll_navigation_event() {
             nav_events.push(e);
@@ -341,8 +265,6 @@ mod tests {
             nav_events
         );
 
-        // The buffer-rendered seam may fire just after load-changed FINISHED;
-        // pump up to 5s for the first frame to materialize on the producer.
         {
             let ctx = producer.handles.main_context.clone();
             let pending = producer.pending_frame.clone();
@@ -375,7 +297,6 @@ mod tests {
             img1.planes().len()
         );
 
-        // --- 2. Resize honesty ---
         let requested = PhysicalSize::new(512, 384);
         assert!(matches!(
             producer.resize(requested),

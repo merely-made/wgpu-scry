@@ -1,27 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! JS-side observability for IME state on the WPE producer.
-//!
-//! Direct port of `webkitgtk_producer/ime.rs`. The producer registers
-//! a dedicated `scryIme` script-message handler on the WebView's
-//! auto-created `WebKitUserContentManager` and injects a user script
-//! that watches `focusin` / `focusout` / `input` / `selectionchange`
-//! on editable elements, posting a pipe-delimited state payload each
-//! time. Each payload becomes a
-//! [`crate::NavigationEvent::TextInputFocused`] /
-//! [`TextInputChanged`] / [`TextInputBlurred`] on the producer's
-//! nav-event queue, drained by `poll_navigation_event`.
-//!
-//! Built on the 4c.5.a script-message bridge: a second handler name
-//! on the same UCM. The signal extraction uses the same
-//! `RustClosure::new_local` + `jsc_value_to_string` pattern as
-//! `script_message::install` because `closure_local!` rejects
-//! `JSCValue*` (not a registered GType in its arg-type tables).
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -42,7 +18,7 @@ const IME_USER_SCRIPT: &str = r#"
         return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
     }
 
-    function reportFocus(el, kind /* 'focus' | 'change' */) {
+    function reportFocus(el, kind ) {
         var tag = el.tagName ? el.tagName.toLowerCase() : '';
         var inputType = (el.type || '').toLowerCase();
         var inputMode = el.getAttribute ? (el.getAttribute('inputmode') || '') : '';
@@ -52,8 +28,6 @@ const IME_USER_SCRIPT: &str = r#"
         var selStart = (typeof el.selectionStart === 'number') ? el.selectionStart : 0;
         var selEnd = (typeof el.selectionEnd === 'number') ? el.selectionEnd : 0;
         var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left:0, top:0, width:0, height:0 };
-        // Pipe-delimited payload: easier to parse host-side than
-        // JSON without pulling a JSON dep into scrying.
         var payload = [
             kind,
             tag,
@@ -93,20 +67,6 @@ const IME_USER_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Register the `scryIme` script-message handler on the WebView's
-/// auto-created `WebKitUserContentManager`, wire the signal closure that
-/// translates incoming payloads into `NavigationEvent`s on `nav_state`,
-/// and inject the IME observer script.
-///
-/// Connect ordering mirrors `script_message::install`: connect the
-/// signal first, then register the handler name (per the WebKit doc's
-/// race-condition guidance), then add the user script.
-///
-/// The signal closure uses `RustClosure::new_local` over
-/// `&[glib::Value]` rather than `closure_local!` for the same reason
-/// `script_message::install` does — `JSCValue*` is not a registered
-/// GType in the macro's arg-type tables, so the macro's type check
-/// rejects it.
 pub(super) fn install(webview: &wpe_webkit::WebView, nav_state: Rc<RefCell<NavState>>) {
     use wpe_webkit::{UserContentInjectedFrames, UserScript, UserScriptInjectionTime, WebViewExt};
 
@@ -114,22 +74,18 @@ pub(super) fn install(webview: &wpe_webkit::WebView, nav_state: Rc<RefCell<NavSt
         .user_content_manager()
         .expect("WebKitWebView auto-creates a default UserContentManager");
 
-    // 1. Connect first (per WebKit doc race-condition guidance). The page
-    //    script always posts a JS string, so `to_str` is the message text.
     ucm.connect_script_message_received(Some(IME_HANDLER_NAME), move |_ucm, value| {
         if let Some(event) = parse_event(&value.to_str()) {
             nav_state.borrow_mut().events.push_back(event);
         }
     });
 
-    // 2. Register the "scryIme" handler in the default world.
     let registered = ucm.register_script_message_handler(IME_HANDLER_NAME, None);
     debug_assert!(
         registered,
         "scryIme handler name collision on a freshly-created UCM is impossible",
     );
 
-    // 3. Inject the IME observer script at document-start, in all frames.
     ucm.add_script(&UserScript::new(
         IME_USER_SCRIPT,
         UserContentInjectedFrames::AllFrames,
@@ -139,9 +95,6 @@ pub(super) fn install(webview: &wpe_webkit::WebView, nav_state: Rc<RefCell<NavSt
     ));
 }
 
-/// Parse a pipe-delimited payload posted by the IME observer script
-/// into a [`NavigationEvent`]. Verbatim port of the GTK precedent's
-/// `parse_event`.
 fn parse_event(payload: &str) -> Option<NavigationEvent> {
     if payload == "blur" {
         return Some(NavigationEvent::TextInputBlurred);
@@ -197,8 +150,6 @@ mod tests {
 
     #[test]
     fn parse_focus_full_payload() {
-        // kind | tag | inputType | inputMode | autocomplete | isPassword
-        // | isMultiline | selStart | selEnd | x | y | width | height
         let payload = "focus|input|text|email|username|0|0|3|7|10|20|200|24";
         let event = parse_event(payload).expect("focus payload should parse");
         match event {
@@ -254,13 +205,9 @@ mod tests {
 
     #[test]
     fn parse_malformed_returns_none() {
-        // Wrong kind.
         assert!(parse_event("garbage|input|text|||0|0|0|0|0|0|0|0").is_none());
-        // Truncated.
         assert!(parse_event("focus|input|text").is_none());
-        // Non-numeric selection.
         assert!(parse_event("focus|input|text|||0|0|abc|0|0|0|0|0").is_none());
-        // Empty.
         assert!(parse_event("").is_none());
     }
 }

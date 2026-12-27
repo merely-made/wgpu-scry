@@ -1,12 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Consume only the ordered stream on this page. The legacy download and
-//! context-menu smokes exercise the compatibility readers separately.
-
 use crate::waits::pump_windows_messages_for;
 use scrying::{
     MouseEventKind, MouseInput, MouseVirtualKeys, NavigationEvent as N,
@@ -64,7 +55,6 @@ pub(crate) fn validate(producer: &mut Producer, folder: &Path) -> Result<()> {
         }),
     )?;
     let ratio = load_source(producer)?;
-    // Exercise both the initial menu policy and explicit suppression.
     check_context_menu(producer, 40, ratio)?;
     producer.apply_settings(&scrying::WebSurfaceSettings {
         default_context_menus_enabled: Some(false),

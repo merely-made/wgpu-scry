@@ -126,9 +126,10 @@ to do.
   `wpe_toplevel_resize`. The shipped producer returns `Unsupported` and keeps
   the size given at construction. Upstream has the headless resize vfunc, so
   this is a Scry limit to lift, not an upstream block.
-- **WPE touch.** Headless touch dispatch through `wpe_view_event` blocks.
-  Needs a gesture-controller or screen state the headless display lacks, or a
-  typed refusal before dispatch.
+- **WPE touch.** The producer refuses touch with `Unsupported` (2026-12-23),
+  because `wpe_view_event` blocks on a touch event on the headless display.
+  Delivering touch needs a gesture-controller or screen state that display
+  lacks.
 - **WPE key metadata.** Keys arrive trusted but as `key === "Unidentified"`
   because the keyval is zero. Derive a keyval.
 - **WPE drag and IME composition.** `send_drag_input` is `Unsupported`.

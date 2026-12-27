@@ -1,41 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Minimal Linux runtime probe for scrying's WebKitGTK 6.0 / GTK 4
-//! producer, sibling to [`demo-linux`]'s WebKitGTK 4.1 path.
-//!
-//! ```sh
-//! cargo run -p demo-linux6                              # default HTML page → snapshot.png
-//! cargo run -p demo-linux6 -- --probe-only              # capability probe + exit
-//! cargo run -p demo-linux6 -- --snapshot-test           # exit-1 on empty/zero-pixel snapshot
-//! cargo run -p demo-linux6 -- --transfer-test           # CpuOnly positive + GpuOnly refusal
-//! cargo run -p demo-linux6 -- --url https://example.com # real-page snapshot
-//! cargo run -p demo-linux6 -- --scripted                # host ↔ page postMessage round-trip
-//! cargo run -p demo-linux6 -- --cookie-test             # cookie store set / get / delete
-//! cargo run -p demo-linux6 -- --scheme-test             # custom myscheme:// → page handler
-//! cargo run -p demo-linux6 -- --input-test              # synthesized click → page handler
-//! cargo run -p demo-linux6 -- --download-test           # data: URL download lifecycle
-//! ```
-//!
-//! Subcommands deliberately mirror the subset of [`demo-linux`]'s flag
-//! surface that the webkit6 producer's current capabilities support
-//! (Phase A.1–A.8). Missing analogs vs. demo-linux:
-//!
-//! - `--cursor-test` / `--ime-test`: both require a real visible
-//!   display with hover or focus delivery. Deferred — the producer's
-//!   `mouse-target-changed` / `scryIme` plumbing is unit-test covered
-//!   in scrying itself; an end-to-end runtime test belongs with a
-//!   non-headless harness.
-//! - `--popup-test` / `--drag-test` / `--text-test`: input on webkit6
-//!   is JS-event synthesis only (no `gtk_main_do_event` in GTK 4), so
-//!   the page-side `isTrusted` guard makes popup interception
-//!   unreliable; drag is the synthesis-only path the parity matrix
-//!   marks ✘ on webkit6; `send_text` doesn't exist on the webkit6
-//!   producer.
-
 #![cfg(target_os = "linux")]
 
 mod qualification;
@@ -63,11 +25,9 @@ font:bold 64px system-ui,sans-serif">scrying · linux · gtk4</body></html>"#;
 const SCRIPTED_HTML: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>scrying scripted</title></head>
 <body><script>
-// Echo every host → page message back with an "echo:" prefix.
 window.chrome.webview.addEventListener('message', function(e) {
     window.chrome.webview.postMessage('echo:' + e.data);
 });
-// Tell the host we're loaded.
 window.chrome.webview.postMessage('hello from page');
 </script></body></html>"#;
 
@@ -101,12 +61,6 @@ document.addEventListener('wheel', function(e) {
 </script></body></html>"#;
 
 fn main() -> ExitCode {
-    // Same WebKit env-var workaround as `demo-linux` — disables
-    // accelerated compositing / DMABUF renderer so GDK doesn't try
-    // (and on some Wayland sessions, fail) to create a GL context
-    // we don't actually need for CPU snapshot.
-    // Safety: env-var writes must happen before any other thread
-    // spawns; `main` is single-threaded at this point.
     unsafe {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
@@ -224,9 +178,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = WebKit6ProducerConfig::new(PhysicalSize::new(args.width, args.height), &data_dir);
     let mut producer = if args.scheme_test {
         let mut schemes: HashMap<String, UrlSchemeHandlerFn> = HashMap::new();
-        // The `myscheme://` handler returns a tiny HTML body that
-        // postMessages the served URI back to the host via the A.1
-        // script-message bridge. Mirrors demo-linux's `scry://` setup.
         schemes.insert(
             "myscheme".to_string(),
             Arc::new(|uri: &str| {
@@ -321,11 +272,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Bidirectional JS-messaging smoke (A.1 script-message bridge). The
-/// page sends `"hello from page"` at load time; the host then posts
-/// `"ping"` and the page echoes `"echo:ping"` back. Both round-trips
-/// must complete or the mode fails with a non-zero exit. Mirrors
-/// `demo-linux`'s `--scripted` mode.
 fn run_scripted(
     producer: &mut WebKit6Producer,
     nav_timeout: Duration,
@@ -356,11 +302,6 @@ fn run_scripted(
     Ok(())
 }
 
-/// Cookie store round-trip smoke (A.2 cookies). Sets a cookie, reads
-/// it back via `request_cookies_for_url`, asserts the value matches;
-/// then deletes and re-reads to confirm absence. No navigation
-/// involved — exercises the `NetworkSession::cookie_manager()` API
-/// directly. Mirrors `demo-linux`'s `--cookie-test` mode.
 fn run_cookie_test(producer: &WebKit6Producer) -> Result<(), Box<dyn std::error::Error>> {
     let url = "http://test.local/path";
     let cookie = Cookie {
@@ -401,13 +342,6 @@ fn run_cookie_test(producer: &WebKit6Producer) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-/// Custom URL scheme smoke (A.3 scheme handlers). The producer was
-/// built with a `myscheme://` scheme handler that returns an HTML body
-/// postMessage-ing the served URI back; navigating to
-/// `myscheme://test` should result in the host observing that message
-/// through the A.1 script-message bridge. Mirrors `demo-linux`'s
-/// `--scheme-test` mode (with a renamed scheme to keep the docs honest
-/// about which producer is exercised).
 fn run_scheme_test(
     producer: &mut WebKit6Producer,
     nav_timeout: Duration,
@@ -427,18 +361,6 @@ fn run_scheme_test(
     }
 }
 
-/// Synthesized input smoke (A.7 input forwarding + A.1 script-message
-/// bridge for the assertion). Loads a page with mouse + keyboard
-/// handlers that postMessage back, then drives `send_mouse_input` /
-/// `send_keyboard_input` and asserts the page-side listeners observed
-/// the synthesized events.
-///
-/// **Empirical asymmetry vs. `demo-linux`:** webkit6 ships JS-event
-/// synthesis only (GTK 4 dropped `gtk_main_do_event`), so the
-/// `isTrusted=true` "native GdkEvent" branch the GTK 3 producer can
-/// take doesn't exist here. We expect `trusted=false` exclusively and
-/// fail on `trusted=true` rather than degrading to it. Same `?` vs `✔`
-/// distinction the parity matrix draws.
 fn run_input_test(
     producer: &mut WebKit6Producer,
     nav_timeout: Duration,
@@ -446,7 +368,6 @@ fn run_input_test(
     println!("loading input-test page");
     producer.navigate_to_string(INPUT_HTML, nav_timeout)?;
 
-    // Centre of the button (x=100..300, y=100..160).
     let target = (200, 130);
     let no_mods = MouseVirtualKeys::default();
 
@@ -489,7 +410,7 @@ fn run_input_test(
     println!("sending keydown 'a'");
     producer.send_keyboard_input(KeyboardInput {
         kind: KeyEventKind::Down,
-        virtual_key_code: 0x41, // 'A' physical key
+        virtual_key_code: 0x41,
         characters: "a".to_string(),
         characters_ignoring_modifiers: "a".to_string(),
         modifiers: KeyModifierFlags::default(),
@@ -524,17 +445,6 @@ fn run_input_test(
     Ok(())
 }
 
-/// Download lifecycle smoke (A.6 downloads). Pre-writes a known
-/// payload to a temp file, asks WebKit to download it (via
-/// `webkit_web_view_download_uri` against the `file://` URL), polls
-/// for `DownloadStarted` + `DownloadFinished` events, and verifies the
-/// destination file matches.
-///
-/// `file://` is used (rather than a `myscheme://` custom scheme)
-/// because WebKit's download path bypasses custom URI scheme handlers
-/// — those fire on resource-load only. A round-trip through the
-/// network process needs a "real" scheme. Mirrors the trick
-/// `demo-linux`'s `--download-test` uses.
 fn run_download_test(producer: &WebKit6Producer) -> Result<(), Box<dyn std::error::Error>> {
     let payload = b"scrying download payload\n";
     let source_path = std::env::temp_dir().join("scrying-download-source-linux6.bin");

@@ -1,16 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! CPU snapshot capture via `webkit_web_view_get_snapshot`.
-//!
-//! Returns a [`crate::WebSurfaceFrame::CpuRgba`] suitable for thumbnails
-//! and runtime verification. Latency is engine-bound (typically ≥50 ms
-//! per frame), so this is honest about its tier: not a live composited
-//! capture path.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -26,8 +13,6 @@ use super::helpers::pump_until;
 use super::producer::WebKitGtkProducer;
 
 impl WebKitGtkProducer {
-    /// Start or poll one asynchronous CPU snapshot without pumping the GTK
-    /// loop. A resize during capture discards that completion.
     pub fn try_capture_cpu_snapshot(&self) -> Result<Option<WebSurfaceFrame>, WebSurfaceError> {
         if !self.snapshot_in_flight.get() {
             *self.async_snapshot.borrow_mut() = None;
@@ -61,11 +46,6 @@ impl WebKitGtkProducer {
         surface_to_frame(surface, self.next_generation()).map(Some)
     }
 
-    /// Take a CPU RGBA snapshot of the current document.
-    ///
-    /// Drives `webkit_web_view_get_snapshot` to completion by pumping
-    /// the GTK main loop. The configured `frame_timeout` bounds the
-    /// wait.
     pub fn capture_cpu_snapshot(&self) -> Result<WebSurfaceFrame, WebSurfaceError> {
         let timeout = self.frame_timeout;
         let result: Rc<RefCell<Option<Result<ImageSurface, String>>>> = Rc::new(RefCell::new(None));
@@ -118,8 +98,6 @@ fn surface_to_frame(
         let row_start = y * stride;
         for x in 0..width as usize {
             let px = row_start + x * 4;
-            // Cairo ARGB32 on little-endian: bytes in memory are
-            // [B, G, R, A], components premultiplied.
             let b = data[px] as u32;
             let g = data[px + 1] as u32;
             let r = data[px + 2] as u32;
@@ -152,17 +130,10 @@ fn surface_to_frame(
 
 #[inline]
 fn unpremultiply(channel: u32, alpha: u32) -> u8 {
-    // Round-to-nearest unpremultiply.
     (((channel * 255) + (alpha / 2)) / alpha).min(255) as u8
 }
 
 impl WebKitGtkProducer {
-    /// Take a snapshot and encode it as a PNG, returning the bytes.
-    ///
-    /// Wraps [`Self::capture_cpu_snapshot`] + `image::ImageFormat::Png`
-    /// encoding. Useful for thumbnails / previews where the host wants
-    /// to ship bytes around (across an IPC boundary, into a cache,
-    /// etc.) rather than handing an in-memory `RgbaImage`.
     pub fn capture_snapshot_png(&self) -> Result<Vec<u8>, WebSurfaceError> {
         let frame = self.capture_cpu_snapshot()?;
         let pixels = match frame {

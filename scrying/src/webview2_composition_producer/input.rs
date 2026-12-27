@@ -1,17 +1,6 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 impl WebView2CompositionProducer {
-    /// Forward a mouse / scroll event to the composition WebView2.
-    ///
-    /// `event.point` is in physical pixels relative to the webview's
-    /// top-left corner (the same coordinate space the controller's
-    /// `Bounds` uses).
     pub fn send_mouse_input(&self, event: MouseInput) -> Result<(), WebSurfaceError> {
         let kind = mouse_event_kind(event.kind);
         let virtual_keys =
@@ -20,8 +9,6 @@ impl WebView2CompositionProducer {
             x: event.point.0,
             y: event.point.1,
         };
-        // SAFETY: the WebView2 interfaces are owned by this producer, which is !Send, so
-        // this runs on the UI thread that created them; arguments are live locals.
         unsafe {
             self.composition_controller
                 .SendMouseInput(kind, virtual_keys, event.mouse_data as u32, point)
@@ -29,19 +16,12 @@ impl WebView2CompositionProducer {
         }
     }
 
-    /// Forward a touch / pen pointer event to the composition WebView2.
-    ///
-    /// Builds an `ICoreWebView2PointerInfo` from `event` and dispatches via
-    /// `ICoreWebView2CompositionController::SendPointerInput`. Pen tilt is
-    /// in radians on the public API; converted to degrees for WebView2.
     pub fn send_pointer_input(&self, event: crate::PointerInput) -> Result<(), WebSurfaceError> {
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment3;
         let env3: ICoreWebView2Environment3 = self
             .environment
             .cast()
             .map_err(platform("environment cast to ICoreWebView2Environment3"))?;
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         let info = unsafe { env3.CreateCoreWebView2PointerInfo() }
             .map_err(platform("CreateCoreWebView2PointerInfo"))?;
 
@@ -56,14 +36,11 @@ impl WebView2CompositionProducer {
             y: event.point.1,
         };
         let mut perf_count: i64 = 0;
-        // SAFETY: writes one i64 into a live local.
         unsafe {
             windows::Win32::System::Performance::QueryPerformanceCounter(&mut perf_count)
                 .map_err(platform("QueryPerformanceCounter"))?;
         }
 
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe {
             info.SetPointerKind(pointer_kind)
                 .map_err(platform("SetPointerKind"))?;
@@ -122,8 +99,6 @@ impl WebView2CompositionProducer {
         }
 
         let event_kind = pointer_event_kind(event.kind);
-        // SAFETY: the WebView2 interfaces are owned by this producer, which is !Send, so
-        // this runs on the UI thread that created them; arguments are live locals.
         unsafe {
             self.composition_controller
                 .SendPointerInput(event_kind, &info)
@@ -131,8 +106,6 @@ impl WebView2CompositionProducer {
         }
     }
 
-    /// Forward a drag-enter event to the composition WebView2 with an
-    /// `IDataObject` carrying the dragged content.
     pub fn drag_enter(
         &self,
         data_object: &windows::Win32::System::Com::IDataObject,
@@ -148,15 +121,12 @@ impl WebView2CompositionProducer {
             x: point.0,
             y: point.1,
         };
-        // SAFETY: `cc3` is this producer's live composition controller; `effects` comes
-        // from a `&mut u32`, valid for the call.
         unsafe {
             cc3.DragEnter(data_object, key_state, p, effects as *mut u32)
                 .map_err(platform("DragEnter"))
         }
     }
 
-    /// Forward a drag-over event.
     pub fn drag_over(
         &self,
         key_state: u32,
@@ -171,27 +141,20 @@ impl WebView2CompositionProducer {
             x: point.0,
             y: point.1,
         };
-        // SAFETY: `cc3` is this producer's live composition controller; `effects` comes
-        // from a `&mut u32`, valid for the call.
         unsafe {
             cc3.DragOver(key_state, p, effects as *mut u32)
                 .map_err(platform("DragOver"))
         }
     }
 
-    /// Forward a drag-leave event.
     pub fn drag_leave(&self) -> Result<(), WebSurfaceError> {
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2CompositionController3;
         let cc3: ICoreWebView2CompositionController3 = self.composition_controller.cast().map_err(
             platform("composition_controller cast to ICoreWebView2CompositionController3"),
         )?;
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe { cc3.DragLeave() }.map_err(platform("DragLeave"))
     }
 
-    /// Forward a drop event. Same `IDataObject` shape as
-    /// [`drag_enter`](Self::drag_enter).
     pub fn drop_data(
         &self,
         data_object: &windows::Win32::System::Com::IDataObject,
@@ -207,19 +170,14 @@ impl WebView2CompositionProducer {
             x: point.0,
             y: point.1,
         };
-        // SAFETY: `cc3` is this producer's live composition controller; `effects` comes
-        // from a `&mut u32`, valid for the call.
         unsafe {
             cc3.Drop(data_object, key_state, p, effects as *mut u32)
                 .map_err(platform("Drop"))
         }
     }
 
-    /// Move keyboard focus into the WebView2.
     pub fn move_focus(&self, reason: FocusReason) -> Result<(), WebSurfaceError> {
         let reason = focus_reason(reason);
-        // SAFETY: the WebView2 interfaces are owned by this producer, which is !Send, so
-        // this runs on the UI thread that created them; arguments are live locals.
         unsafe {
             self.controller
                 .MoveFocus(reason)
@@ -227,12 +185,6 @@ impl WebView2CompositionProducer {
         }
     }
 
-    /// Post one raw Win32 keyboard / IME message to the WebView2 parent HWND.
-    ///
-    /// This is a diagnostic escape hatch, not a supported browser-grade input
-    /// route. Current WebView2 CompositionController runtime probes show that
-    /// posted `WM_KEY*`, `WM_CHAR`, and `WM_IME*` messages do not produce DOM
-    /// keyboard/text/IME input in the visual-hosted WebView.
     pub fn forward_keyboard_message(
         &self,
         message: u32,
@@ -247,13 +199,6 @@ impl WebView2CompositionProducer {
         self.post_keyboard_message(message, wparam, lparam)
     }
 
-    /// Forward a keyboard / modifier-state event through WebView2's public CDP
-    /// bridge.
-    ///
-    /// WebView2 exposes public mouse, pointer, drag, focus, and cursor APIs for
-    /// visual hosting, but not a CompositionController-specific keyboard API.
-    /// `Input.dispatchKeyEvent` is the public route that can deliver synthetic
-    /// keyboard DOM input to a visual-hosted WebView.
     pub fn send_keyboard_input(&self, event: KeyboardInput) -> Result<(), WebSurfaceError> {
         match event.kind {
             KeyEventKind::Down => {
@@ -298,10 +243,6 @@ impl WebView2CompositionProducer {
         Ok(())
     }
 
-    /// Insert text through CDP `Input.insertText`.
-    ///
-    /// This is useful for host-controlled form fill and committed IME text.
-    /// It is not the same as handing WebView2 the OS IME/candidate UI.
     pub fn insert_text(&self, text: &str) -> Result<(), WebSurfaceError> {
         let params = format!(r#"{{"text":{}}}"#, json_string(text));
         self.call_devtools_protocol_method_blocking(
@@ -312,11 +253,6 @@ impl WebView2CompositionProducer {
         Ok(())
     }
 
-    /// Set the current IME composition through CDP `Input.imeSetComposition`.
-    ///
-    /// Hosts that own IME state can use this to mirror marked/preedit text into
-    /// the page. WebView2 still does not provide native OS IME ownership for the
-    /// visual-hosted CompositionController path.
     pub fn set_ime_composition(
         &self,
         text: &str,
@@ -343,8 +279,6 @@ impl WebView2CompositionProducer {
         wparam: usize,
         lparam: isize,
     ) -> Result<(), WebSurfaceError> {
-        // SAFETY: posts by value to the parent window this producer was bound to; no
-        // pointers cross the queue.
         unsafe {
             PostMessageW(
                 Some(self.parent_hwnd),
@@ -356,7 +290,6 @@ impl WebView2CompositionProducer {
         .map_err(platform("PostMessageW keyboard message"))
     }
 
-    /// Drain the next cursor-change request from the webview.
     pub fn poll_cursor_shape(&self) -> Option<CursorShape> {
         self.cursor_queue.lock().ok()?.pop_front()
     }
@@ -633,8 +566,6 @@ pub(super) fn register_cursor_changed_handler(
     let cc = composition_controller.clone();
     let handler = CursorChangedEventHandler::create(Box::new(move |_, _| {
         let mut hcursor: HCURSOR = HCURSOR::default();
-        // SAFETY: the COM object is live for this call and the out-parameter is a live
-        // local; a returned string is freed by `consume_pwstr`.
         if unsafe { cc.Cursor(&mut hcursor) }.is_ok() {
             let shape = hcursor_to_shape(hcursor);
             if let Ok(mut q) = cursor_queue.lock() {
@@ -644,8 +575,6 @@ pub(super) fn register_cursor_changed_handler(
         Ok(())
     }));
     let mut token = 0i64;
-    // SAFETY: the WebView2 interface is live and owned by this producer on its UI
-    // thread; the handler and the token out-parameter are live locals.
     unsafe {
         composition_controller
             .add_CursorChanged(&handler, &mut token)
@@ -667,8 +596,6 @@ pub(super) fn register_accelerator_key_pressed_handler(
         let mut key_event_lparam = 0i32;
         let mut raw_physical = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
 
-        // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-        // any out-parameter is a live local.
         unsafe {
             args.KeyEventKind(&mut raw_kind)?;
             args.VirtualKey(&mut virtual_key_code)?;
@@ -679,8 +606,6 @@ pub(super) fn register_accelerator_key_pressed_handler(
         let browser_accelerator_key_enabled = args
             .cast::<ICoreWebView2AcceleratorKeyPressedEventArgs2>()
             .ok()
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
             .map(|args2| unsafe {
                 read_bool_from(|value| args2.IsBrowserAcceleratorKeyEnabled(value))
             });
@@ -707,8 +632,6 @@ pub(super) fn register_accelerator_key_pressed_handler(
         Ok(())
     }));
     let mut token = 0i64;
-    // SAFETY: the WebView2 interface is live and owned by this producer on its UI
-    // thread; the handler and the token out-parameter are live locals.
     unsafe {
         controller
             .add_AcceleratorKeyPressed(&handler, &mut token)
@@ -746,7 +669,6 @@ fn hcursor_to_shape(cursor: HCURSOR) -> CursorShape {
         (IDC_APPSTARTING, CursorShape::Progress),
     ];
     for (id, shape) in pairs {
-        // SAFETY: loads a shared system cursor by id; nothing is freed or written.
         let h = unsafe { LoadCursorW(None, id) };
         if let Ok(h) = h
             && h.0 == cursor.0

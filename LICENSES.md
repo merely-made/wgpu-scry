@@ -1,7 +1,8 @@
 # Licenses in this repository
 
-**This repository: MPL-2.0.** Every file Mark wrote carries Exhibit A and the
-SPDX tag `MPL-2.0`, per the
+[Source notices by file](SOURCE-NOTICES.md)
+
+**This repository: MPL-2.0.** For the licensing policy, see the
 [license posture brief](../mere/design_docs/2026-08-22_license_posture_brief.md)
 of 2026-08-22 (mere `design_docs/2026-08-22_license_posture_brief.md`). The
 full text is in [`LICENSE`](LICENSE), and [`NOTICE`](NOTICE) carries the one
@@ -48,7 +49,7 @@ travels with it, which `NOTICE` does.
 
 **This section is deliberately not the skip list.** The tool reads only the
 `## Retained licenses` table above. Adding a path here documents a disposition;
-it does not exempt the path from receiving a header.
+it does not exempt the path from the notice audit.
 
 ## Exceptions under the fork/vendor criterion
 

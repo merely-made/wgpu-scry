@@ -1,4 +1,3 @@
-"""Check this release workspace on the current Windows, macOS, or Linux host."""
 import json
 import os
 from pathlib import Path
@@ -20,7 +19,6 @@ def cargo(*args, capture=False):
 
 
 def graph(*selection, major="30"):
-    # Count active dependencies, not optional compatibility rows in Cargo.lock.
     tree = cargo("tree", *selection, "--prefix", "none", "--edges", "normal,build",
                  "--format", "{p}", capture=True)
     majors = set(re.findall(r"^wgpu v(\d+)\.", tree, re.MULTILINE))

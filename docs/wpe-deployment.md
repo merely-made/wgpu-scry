@@ -26,9 +26,9 @@ versions and pixel receipt below keep their recorded scope.
   `WPEToplevelHeadless::resize` is implemented in WPEWebKit 2.52.5 and 2.54.0;
   the refusal is Scry's current fixed-target limit, not a missing upstream
   vfunc. Choose the intended initial size when constructing `WpeProducer`.
-- Touch dispatch through `wpe_view_event` can block indefinitely because the
-  headless display has no `WPEGestureController`/`WPEScreen` state. Do not call
-  it from a live headless producer.
+- Scry's WPE producer returns `Unsupported` for touch input. The headless
+  display has no `WPEGestureController`/`WPEScreen` state, so
+  `wpe_view_event` would block on a touch event.
 - A native probe constructed two `WpeProducer`s in one process; each
   independently navigated to its own data page, emitted its own navigation
   events, and returned a DMABUF frame. Pixels were not compared. Repeated
@@ -264,19 +264,16 @@ data_dir)`. This differs from WebKitGTK 4.1 and 6.0, whose `resize` calls
 return `Ok(())` but whose newly acquired snapshots remained at 480×320 after
 a request for 320×240.
 
-### Touch input hangs
+### Touch input is refused
 
-End-to-end touch dispatch through `wpe_view_event` blocks indefinitely
-on the headless display — the underlying path expects a
-`WPEGestureController` and `WPEScreen` state that headless does not
-provide (`futex_do_wait` inside dispatch). Mouse and pen input work
-fine; only touch is affected.
+`send_pointer_input` returns `Unsupported` for `PointerDevice::Touch` and
+builds no event. `wpe_view_event` blocks indefinitely on a touch event on the
+headless display: the underlying path expects a `WPEGestureController` and
+`WPEScreen` state that headless does not provide (`futex_do_wait` inside
+dispatch). Mouse and pen input work.
 
-**Workaround:** none on headless. Unit tests cover the input → WPEEvent
-translation. End-to-end touch testing belongs in a non-headless target
-or behind a producer-provided `wpe_view_set_gesture_controller`. The
-producer's `send_pointer_input` trait impl will still build and
-dispatch the touch event — it just won't return.
+**Workaround:** none on headless. Touch needs a non-headless target, or a
+producer-provided `wpe_view_set_gesture_controller`.
 
 ### Untested-on-headless surface
 

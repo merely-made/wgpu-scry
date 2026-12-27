@@ -1,27 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! End-to-end WPE → Vulkan round-trip integration test.
-//!
-//! Independent integration binary (separate process from unit tests) so it
-//! owns its WebKit/headless-display lifecycle; multiple-producer cross-view
-//! behavior remains unqualified (see
-//! `scrying/src/wpe_producer/headless.rs`).
-//!
-//! Run with:
-//!   cargo test -p scrying --features wpe --test wpe_to_vulkan_roundtrip \
-//!     -- --ignored --nocapture
-//!
-//! SKIP semantics mirror `dmabuf_roundtrip.rs`: when a prerequisite is
-//! missing (no display, GPU, WPE refusing to construct), print
-//! `SKIP: ...` and return — cargo records the test as pass. A genuine
-//! `import_frame` Err is NOT a skip (added in Task 3); it fails loudly.
-
-// WebKit requires initialization on the process main thread. libtest's
-// worker thread cannot host WPE, even with --test-threads=1.
 #[cfg(all(target_os = "linux", feature = "wpe"))]
 mod native_gate {
 
@@ -61,7 +37,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
     pub(super) fn run() {
-        // --- 1. Stand up the WPE producer ---
         let config = WpeProducerConfig::new(PhysicalSize::new(256, 256), std::env::temp_dir());
         let mut producer = match WpeProducer::new(config) {
             Ok(p) => p,
@@ -71,7 +46,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             },
         };
 
-        // --- 2. Navigate to inline HTML; verify load completion event ---
         const CONTENT: &str = "<!doctype html><html style='width:100%;height:100%;background:#1e90ff'>\
          <body style='width:100%;height:100%;margin:0;background:#1e90ff'>\
          <div style='position:fixed;inset:0;background:#1e90ff'></div></body></html>";
@@ -91,28 +65,13 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             nav_events
         );
 
-        // Wait for and consume WPE's transparent startup frame. Merely draining
-        // the producer's current slot races the delayed `buffer-rendered`
-        // callback and can let that stale frame satisfy the content acquisition.
         let _first_frame = acquire_dmabuf_frame(&mut producer, "first navigation");
         producer
             .navigate_to_string(CONTENT, std::time::Duration::from_secs(5))
             .expect("request a post-startup content repaint by navigating again");
 
-        // --- 3. Acquire one DMABUF frame ---
-        //
-        // `wait_for_load` (inside navigate_to_string) returns when load-changed
-        // FINISHED fires; the first `buffer-rendered` arrives slightly later
-        // on the same MainContext. Retry briefly, pumping the GLib main context
-        // each iteration so the pending buffer-rendered signal can dispatch.
-        // We can't reach `producer.handles.main_context` from outside the crate
-        // (it's `pub(super)`), but `glib::MainContext::default()` is the same
-        // context the WPE producer uses (it was created with
-        // `glib::MainContext::default()` in producer.rs), so iterating it here
-        // delivers any pending callbacks including `buffer-rendered`.
         let image = acquire_dmabuf_frame(&mut producer, "post-startup repaint");
 
-        // WPE-side sanity (always-on assertions).
         assert!(
             image.size.width > 0 && image.size.height > 0,
             "non-zero size"
@@ -129,24 +88,14 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             image.planes().len()
         );
 
-        // --- 3b. Plane-fd diagnostic for the (α) multi-plane import design. ---
-        //
-        // For each plane: fstat the dup'd fd and print (fd, st_ino, offset,
-        // stride). If multiple planes share the same st_ino, they reference
-        // the same kernel DMABUF (the AMD-on-Mesa convention: one buffer +
-        // aux DCC metadata, distinguished by per-plane offsets). Different
-        // inodes would mean genuinely separate DMABUFs requiring distinct
-        // VkDeviceMemory imports.
         for (i, plane) in image.planes().iter().enumerate() {
             let fd = image
                 .buffer_fd(plane.buffer_index())
                 .expect("plane buffer index was validated")
                 .as_raw_fd();
             let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-            // SAFETY: `fd` is borrowed from the producer-owned frame; fstat is read-only.
             let rc = unsafe { libc::fstat(fd, st.as_mut_ptr()) };
             if rc == 0 {
-                // SAFETY: fstat returned 0, so it initialized `st`.
                 let st = unsafe { st.assume_init() };
                 eprintln!(
                     "wpe→vk:   plane[{}]: fd={} st_ino={} offset={} stride={}",
@@ -168,35 +117,14 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
 
-        // --- 4. Stand up the wgpu Vulkan DMABUF-capable host ---
         let (device, queue, host) = match make_vulkan_host() {
             Some(triple) => triple,
             None => {
-                // SKIP message already printed inside make_vulkan_host.
-                // Producer fds must still be closed — the importer never
-                // takes ownership on this path.
                 return;
             },
         };
         eprintln!("wpe→vk: wgpu Vulkan host up");
 
-        // --- 5. Hand the WPE frame to the importer ---
-        //
-        // EMPIRICAL: on this AMD/Fedora 44 box the headless WPE buffer is
-        // 2-plane AMD-tiled DCC (modifier 0x020000044051ba01). Phase 4a's
-        // importer reads only `planes[0]`. The importer either:
-        //  (a) accepts the modifier + reads only plane 0 → texture imports,
-        //      possibly with visual artifact (pixels are out of scope per
-        //      the round-trip spec).
-        //  (b) rejects the modifier outright → import_frame returns Err.
-        //
-        // On Err: panic with the literal message. The failure IS the
-        // actionable signal that Phase 4a needs multi-plane DRM-modifier
-        // import to handle WPE's real output on AMD. The harness exists
-        // and remains useful when that lands.
-        //
-        // FD OWNERSHIP: strict import_surface_frame consumes the native
-        // frame's fds on success. On Err the frame's owned descriptors drop.
         let importer = WgpuTextureImporter::new(host);
         let expected_size = image.size;
         let expected_format = image.format;
@@ -213,7 +141,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             },
         };
 
-        // --- 6. Assert: import returned a wgpu texture of the right shape ---
         assert_eq!(
             imported.size.width, expected_size.width,
             "imported width matches"
@@ -228,12 +155,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             imported.size.width, imported.size.height, imported.format, imported.generation
         );
 
-        // --- 7. Pixel-correctness sampling ---
-        //
-        // Exercise the imported texture through the contract consumers actually
-        // use: sample it into a host-owned render target, then read that target.
-        // A direct copy from a modifier-backed producer image asks the imported
-        // allocation to support transfer-source use that WPE did not negotiate.
         #[cfg(feature = "wgpu-30")]
         let sampled = sample_imported_texture(&device, &queue, &imported);
         #[cfg(feature = "wgpu-30")]
@@ -246,7 +167,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             expected_size.width,
             expected_size.height,
         );
-        let expected = [0xFFu8, 0x90, 0x1E, 0xFF]; // B, G, R, A for dodger-blue
+        let expected = [0xFFu8, 0x90, 0x1E, 0xFF];
         let tolerance: i32 = 8;
         let mut bad_pixels = 0usize;
         let mut first_bad: Option<(usize, [u8; 4])> = None;
@@ -292,16 +213,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    /// Read back a small center region of the imported texture as raw
-    /// BGRA bytes (4 bytes per pixel, untransformed). Mirrors the readback
-    /// shape from `tests/dmabuf_roundtrip.rs::read_back_texture` but reads
-    /// a smaller region — the WPE-rendered background is uniform so a
-    /// 64×64 center sample is representative and keeps the readback buffer
-    /// small (16 KiB instead of ~3 MiB for the full 1024×768).
-    ///
-    /// `bytes_per_row` is aligned up to wgpu's 256-byte requirement; the
-    /// returned Vec drops the row padding so caller code can index by
-    /// `row * SAMPLE_W * 4 + col * 4`.
     fn read_back_center_region(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -384,9 +295,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         bytes
     }
 
-    /// Sample the imported producer texture into a host-owned 64x64 target.
-    /// This mirrors the compositing path used by the demos and keeps readback
-    /// requirements off the externally allocated image itself.
     #[cfg(feature = "wgpu-30")]
     fn sample_imported_texture(
         device: &wgpu::Device,
@@ -520,14 +428,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     fn make_vulkan_host() -> Option<(wgpu::Device, wgpu::Queue, HostWgpuContext)> {
-        // Turn on VK_LAYER_KHRONOS_validation so we catch any calls that
-        // only "work by accident" on permissive Mesa — e.g. feeding a
-        // DRM-modifier pNext chain to vkCreateImage on a device that
-        // hadn't enabled VK_EXT_image_drm_format_modifier. wgpu-hal logs
-        // a warning and proceeds without the layer if it isn't installed,
-        // so this is safe on boxes that lack `vulkan-validation-layers`.
-        // Validation messages route through `log`; run with
-        // `RUST_LOG=wgpu_hal=warn` (or `=info`) to surface them.
         let flags = wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
         eprintln!("wgpu instance flags: {flags:?} (VK_LAYER_KHRONOS_validation requested)");
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -546,12 +446,6 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         }))
         .ok()?;
 
-        // Phase 4a.7 — use the scrying helper that enables
-        // VK_EXT_image_drm_format_modifier + VK_EXT_queue_family_foreign +
-        // VK_KHR_external_semaphore_fd at device creation time. Without these,
-        // the import path only
-        // works by accident (Mesa permissiveness) and the wait path
-        // SKIPs because the function pointers can't be resolved.
         let desc = wgpu::DeviceDescriptor {
             label: Some("wpe_to_vulkan_roundtrip-device"),
             ..Default::default()

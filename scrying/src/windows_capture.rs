@@ -1,16 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Windows WebView2 capture planning.
-//!
-//! The target path is WebView2 `ICoreWebView2CompositionController` plus
-//! `Windows.Graphics.Capture`. Capture frames arrive as D3D11 textures; the
-//! adapter must bridge them into a D3D12 shared texture before handing them to
-//! `wgpu-native-texture-interop`.
-
 use std::os::windows::io::FromRawHandle;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,41 +41,14 @@ use windows::{
 
 use crate::{WebSurfaceError, WebSurfaceFrame};
 
-/// Metadata for a captured WebView2 frame before it has been converted into a
-/// `NativeFrame::Dx12SharedTexture`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WebView2D3D11CaptureFrame {
     pub size: PhysicalSize<u32>,
     pub format: wgpu::TextureFormat,
     pub generation: u64,
-    /// The captured texture. This frame holds its own COM reference.
     pub d3d11_texture: ID3D11Texture2D,
 }
 
-/// Owns a D3D11 device that can allocate NT-handle-shareable textures.
-///
-/// This is not the final WebView2 capture producer. It is the reusable helper
-/// the producer needs once it receives `Direct3D11CaptureFrame.Surface` from
-/// `Windows.Graphics.Capture`: either export a compatible capture texture
-/// directly or copy the capture texture into a texture allocated here.
-///
-/// Two cross-API sync paths are supported:
-///
-/// - **Keyed-mutex (default)** — the destination textures are allocated with
-///   `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX`; per-frame copies bracket
-///   `CopyResource` with `AcquireSync`/`ReleaseSync` and a CPU-side
-///   `D3D11_QUERY_EVENT` spin to drain the GPU before handoff. This is the
-///   path you get from [`new_hardware`](Self::new_hardware).
-/// - **Explicit fence** — a `D3D12_FENCE_FLAG_SHARED` fence created on the
-///   consumer's wgpu D3D12 device is opened on the producer's D3D11 device
-///   via `ID3D11Device5::OpenSharedFence`; per-frame copies signal the
-///   fence after `CopyResource` and the consumer's
-///   `Dx12FenceSynchronizer::producer_complete` queues
-///   `ID3D12CommandQueue::Wait` before its next submit. This is the path
-///   you get from [`new_hardware_with_fence`](Self::new_hardware_with_fence).
-///
-/// Fence mode drops the keyed-mutex flag from the destination texture
-/// allocation and removes the producer-side CPU spin.
 #[derive(Clone, Debug)]
 pub struct D3D11SharedTextureFactory {
     device: ID3D11Device,
@@ -121,8 +81,6 @@ impl D3D11FenceSignaler {
             ));
         }
         let mut fence: Option<ID3D11Fence> = None;
-        // SAFETY: `shared_handle` is non-null (checked above) and names a shareable
-        // fence from the caller; the fence out-parameter is a live local.
         unsafe {
             device5
                 .OpenSharedFence(HANDLE(shared_handle), &mut fence)
@@ -145,8 +103,6 @@ impl D3D11FenceSignaler {
 
     fn signal(&self, ctx4: &ID3D11DeviceContext4) -> Result<u64, WebSurfaceError> {
         let value = self.next_value.fetch_add(1, Ordering::SeqCst) + 1;
-        // SAFETY: `ctx4` and `self.fence` are live COM references; Signal enqueues the
-        // value on the context's GPU timeline.
         unsafe {
             ctx4.Signal(&self.fence, value).map_err(|error| {
                 WebSurfaceError::Platform(format!(
@@ -159,12 +115,6 @@ impl D3D11FenceSignaler {
 }
 
 impl D3D11SharedTextureFactory {
-    /// Create the one-shot diagnostic factory.
-    ///
-    /// This factory completes its D3D11 copy before returning a newly-created
-    /// resource. Reused host-visible resources require
-    /// [`Self::new_hardware_with_fence`] so the host can insert a D3D12 queue
-    /// wait for each producer signal.
     pub fn new_hardware() -> Result<Self, WebSurfaceError> {
         let (device, context) = create_d3d11_hardware_device()?;
         Ok(Self {
@@ -174,11 +124,6 @@ impl D3D11SharedTextureFactory {
         })
     }
 
-    /// Same as [`new_hardware`](Self::new_hardware) but enables explicit-fence
-    /// mode using the consumer-supplied shared fence handle (typically from
-    /// `Dx12FenceSynchronizer::shared_handle`). Per-frame copies will signal
-    /// the fence after `CopyResource` instead of acquiring/releasing a keyed
-    /// mutex and CPU-spinning.
     pub fn new_hardware_with_fence(
         fence_shared_handle: *mut std::ffi::c_void,
     ) -> Result<Self, WebSurfaceError> {
@@ -205,9 +150,6 @@ impl D3D11SharedTextureFactory {
         })
     }
 
-    /// Returns the [`SyncMechanism`] this factory is configured for. Producers
-    /// stamp this onto frames so the consumer's synchronizer knows whether to
-    /// expect a fence wait.
     pub fn sync_mechanism(&self) -> SyncMechanism {
         if self.fence.is_some() {
             SyncMechanism::ExplicitFence
@@ -234,12 +176,6 @@ impl D3D11SharedTextureFactory {
         generation: u64,
     ) -> Result<D3D11SharedTexture, WebSurfaceError> {
         let dxgi_format = dxgi_format_for_wgpu(format)?;
-        // D3D11_RESOURCE_MISC_SHARED_NTHANDLE requires either SHARED or
-        // SHARED_KEYEDMUTEX alongside it — NT-handle sharing isn't valid
-        // on its own. Fence mode pairs NTHANDLE with the bare SHARED
-        // bit (ordering comes from the explicit fence wait); keyed-mutex
-        // mode pairs it with SHARED_KEYEDMUTEX so producer/consumer
-        // serialize through AcquireSync/ReleaseSync.
         let mut misc_flags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0 as u32;
         if self.fence.is_none() {
             misc_flags |= D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32;
@@ -263,8 +199,6 @@ impl D3D11SharedTextureFactory {
         };
 
         let mut texture = None;
-        // SAFETY: `desc` is a live local descriptor and no initial data is passed; the
-        // texture out-parameter is a live local.
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut texture)) }.map_err(
             |error| WebSurfaceError::Platform(format!("CreateTexture2D failed: {error}")),
         )?;
@@ -285,8 +219,6 @@ impl D3D11SharedTextureFactory {
             WebSurfaceError::Platform(format!("ID3D11Device cast to IDXGIDevice failed: {error}"))
         })?;
         let inspectable =
-            // SAFETY: `dxgi_device` is a live COM reference for the call; the returned
-            // inspectable is an owned reference.
             unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }.map_err(|error| {
                 WebSurfaceError::Platform(format!(
                     "CreateDirect3D11DeviceFromDXGIDevice failed: {error}"
@@ -317,13 +249,6 @@ impl D3D11SharedTextureFactory {
         })
     }
 
-    /// Copy the captured D3D11 texture into the destination shared texture and
-    /// synchronize per this factory's mode.
-    ///
-    /// This internal reused-resource entry point requires fence mode. The
-    /// one-shot keyed-mutex diagnostic path is available through
-    /// [`Self::copy_capture_into_shared_frame`], which completes the D3D11
-    /// copy before returning its fresh resource.
     pub(crate) fn copy_capture_into_existing_target(
         &self,
         target: &ID3D11Texture2D,
@@ -347,12 +272,7 @@ impl D3D11SharedTextureFactory {
                     "destination texture cast to IDXGIKeyedMutex failed: {error}"
                 ))
             })?;
-        // Bound the keyed-mutex acquire so that if the consumer (or anything
-        // else) is somehow holding key 0, we surface a clean error instead
-        // of wedging the producer thread forever.
         const ACQUIRE_TIMEOUT_MS: u32 = 500;
-        // SAFETY: `target_mutex` is the shared texture's live keyed mutex; the timeout
-        // bounds the wait.
         let acquire_hr = unsafe { target_mutex.AcquireSync(0, ACQUIRE_TIMEOUT_MS) };
         if let Err(error) = acquire_hr {
             return Err(WebSurfaceError::Platform(format!(
@@ -360,17 +280,12 @@ impl D3D11SharedTextureFactory {
             )));
         }
 
-        // SAFETY: `target` and the captured texture are live D3D11 textures on this
-        // context, with matching size and format.
         unsafe {
             self.context.CopyResource(target, &capture.d3d11_texture);
         }
 
-        // Wait for the GPU to finish the copy before releasing the keyed mutex
-        // and handing the shared NT handle to the D3D12 consumer.
         let sync_result = self.flush_and_wait_for_gpu();
 
-        // SAFETY: releases the key 0 acquired above on the same live keyed mutex.
         let release_result = unsafe { target_mutex.ReleaseSync(0) }.map_err(|error| {
             WebSurfaceError::Platform(format!("ReleaseSync(0) on shared dest failed: {error}"))
         });
@@ -386,25 +301,16 @@ impl D3D11SharedTextureFactory {
         capture: WebView2D3D11CaptureFrame,
         fence_mode: &FenceMode,
     ) -> Result<u64, WebSurfaceError> {
-        // SAFETY: `target` and the captured texture are live D3D11 textures on this
-        // context, with matching size and format.
         unsafe {
             self.context.CopyResource(target, &capture.d3d11_texture);
         }
-        // Order matters: CopyResource queues the copy, Signal queues a fence
-        // signal after it, Flush commits the batch to the GPU. The signal
-        // becomes visible to the consumer's `ID3D12CommandQueue::Wait` only
-        // after the GPU drains the copy.
         let value = fence_mode.signaler.signal(&fence_mode.context4)?;
-        // SAFETY: `self.context` is the live immediate context owned by this factory.
         unsafe { self.context.Flush() };
         Ok(value)
     }
 
     fn flush_and_wait_for_gpu(&self) -> Result<(), WebSurfaceError> {
         let mut query = None;
-        // SAFETY: the query descriptor is a live local and the query out-parameter is a
-        // live local.
         unsafe {
             self.device
                 .CreateQuery(
@@ -424,19 +330,14 @@ impl D3D11SharedTextureFactory {
             WebSurfaceError::Platform("CreateQuery returned no query".to_string())
         })?;
 
-        // SAFETY: `query` was just created on this device; End and Flush use the live
-        // immediate context.
         unsafe {
             self.context.End(&query);
             self.context.Flush();
         }
 
-        // Spin until the GPU finishes everything queued up to End().
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let mut data: u32 = 0;
-            // SAFETY: the data pointer and size describe a live local u32, as
-            // D3D11_QUERY_EVENT expects.
             let result = unsafe {
                 self.context.GetData(
                     &query,
@@ -464,8 +365,6 @@ fn create_d3d11_hardware_device() -> Result<(ID3D11Device, ID3D11DeviceContext),
     let mut feature_level = D3D_FEATURE_LEVEL::default();
     let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
 
-    // SAFETY: creates a device with a live local feature-level list; the device,
-    // feature level and context out-parameters are live locals.
     unsafe {
         D3D11CreateDevice(
             None,
@@ -496,7 +395,6 @@ pub(crate) struct D3D11SharedTexture {
     pub(crate) shared_frame: WebView2DxgiSharedHandleFrame,
 }
 
-/// Result of probing the Windows.Graphics.Capture side of the pipeline.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GraphicsCaptureProbe {
     pub session_supported: bool,
@@ -549,15 +447,6 @@ pub struct CapturedWindowFrame {
     pub content_size: PhysicalSize<u32>,
 }
 
-/// Capture one frame from a HWND using Windows.Graphics.Capture.
-///
-/// This is a stand-in for the WebView2 CompositionController visual path. It
-/// proves the downstream frame-pool and D3D11 texture extraction machinery
-/// before we substitute `GraphicsCaptureItem::CreateFromVisual`.
-///
-/// # Safety
-///
-/// `hwnd` must be a valid live window handle for the duration of the call.
 pub unsafe fn capture_window_frame_once(
     hwnd: *mut std::ffi::c_void,
     timeout: std::time::Duration,
@@ -572,33 +461,13 @@ pub unsafe fn capture_window_frame_once(
     capture_graphics_item_frame_once(&item, timeout)
 }
 
-/// Capture one frame from a Windows.UI.Composition visual.
-///
-/// This is the handoff shape expected from a WebView2 composition controller
-/// once the host can obtain the webview visual.
-///
-/// # Safety
-///
-/// `visual` must be a valid live `Windows.UI.Composition.Visual *` for the
-/// duration of the call.
 pub unsafe fn capture_visual_frame_once(
     visual: *mut std::ffi::c_void,
     timeout: std::time::Duration,
 ) -> Result<CapturedWindowFrame, WebSurfaceError> {
-    // SAFETY: forwarded from this fn's `# Safety` contract.
     unsafe { capture_visual_frame_once_after_start(visual, timeout, || Ok(())) }
 }
 
-/// Capture one frame from a Windows.UI.Composition visual after running a hook
-/// immediately after `GraphicsCaptureSession::StartCapture`.
-///
-/// This is a diagnostic helper for visual hosts that may need to invalidate or
-/// repaint content after the capture session starts before a frame is emitted.
-///
-/// # Safety
-///
-/// `visual` must be a valid live `Windows.UI.Composition.Visual *` for the
-/// duration of the call.
 pub unsafe fn capture_visual_frame_once_after_start(
     visual: *mut std::ffi::c_void,
     timeout: std::time::Duration,
@@ -620,15 +489,6 @@ pub unsafe fn capture_visual_frame_once_after_start(
     })
 }
 
-/// Return the Windows.Graphics.Capture item size for a composition visual.
-///
-/// This diagnostic mirrors the first steps of `capture_visual_frame_once` so a
-/// host can distinguish visual-to-item failures from frame-pool starvation.
-///
-/// # Safety
-///
-/// `visual` must be a valid live `Windows.UI.Composition.Visual *` for the
-/// duration of the call.
 pub unsafe fn capture_visual_item_size(
     visual: *mut std::ffi::c_void,
 ) -> Result<PhysicalSize<u32>, WebSurfaceError> {
@@ -749,8 +609,6 @@ fn capture_graphics_item_frame_once_after_start(
                 "IDirect3DSurface cast to IDirect3DDxgiInterfaceAccess failed: {error}"
             ))
         })?;
-    // SAFETY: `access` is a live Direct3D surface interface from the frame pool; the
-    // returned texture is an owned COM reference.
     let texture = unsafe { access.GetInterface::<ID3D11Texture2D>() }.map_err(|error| {
         WebSurfaceError::Platform(format!(
             "IDirect3DDxgiInterfaceAccess::GetInterface<ID3D11Texture2D> failed: {error}"
@@ -781,8 +639,6 @@ fn create_capture_item_for_hwnd(hwnd: HWND) -> Result<GraphicsCaptureItem, WebSu
                 "GraphicsCaptureItem interop factory failed: {error}"
             ))
         })?;
-    // SAFETY: `hwnd` is passed by value; the capture item factory validates it and
-    // returns an owned item or an error.
     unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(hwnd) }.map_err(|error| {
         WebSurfaceError::Platform(format!(
             "IGraphicsCaptureItemInterop::CreateForWindow failed: {error}"
@@ -790,21 +646,13 @@ fn create_capture_item_for_hwnd(hwnd: HWND) -> Result<GraphicsCaptureItem, WebSu
     })
 }
 
-/// Result of converting a captured D3D11 frame into an importable D3D12 frame.
 #[derive(Debug)]
 pub struct WebView2Dx12SharedFrame {
     pub size: PhysicalSize<u32>,
     pub format: wgpu::TextureFormat,
     pub generation: u64,
-    /// NT shared handle suitable for `ID3D12Device::OpenSharedHandle`.
     pub(crate) resource: grafting::Dx12SharedResource,
-    /// Producer-side sync mechanism used for this frame.
-    /// `SyncMechanism::None` for the keyed-mutex+CPU-spin path,
-    /// `SyncMechanism::ExplicitFence` when the producer signalled a shared
-    /// `ID3D11Fence` after `CopyResource`.
     pub producer_sync: SyncMechanism,
-    /// Fence value the producer signalled at. Only meaningful when
-    /// `producer_sync == SyncMechanism::ExplicitFence`; otherwise `0`.
     pub fence_value: u64,
 }
 
@@ -823,24 +671,13 @@ impl WebView2Dx12SharedFrame {
     }
 }
 
-/// A capture frame that already has a DXGI/D3D shared handle.
-///
-/// This is the narrow handoff shape the WebView2 capture implementation should
-/// try to reach after receiving a `Direct3D11CaptureFrame`. If the captured
-/// `ID3D11Texture2D` can expose a handle that `ID3D12Device::OpenSharedHandle`
-/// accepts, no CPU readback is needed.
 #[derive(Debug)]
 pub struct WebView2DxgiSharedHandleFrame {
     pub size: PhysicalSize<u32>,
     pub format: wgpu::TextureFormat,
     pub generation: u64,
-    /// RAII custody for the NT handle. It stays private so callers cannot
-    /// close a borrowed raw handle before the import path consumes it.
     pub(crate) resource: grafting::Dx12SharedResource,
-    /// Sync mechanism the consumer should use; carried through to the
-    /// `Dx12SharedTexture` frame.
     pub producer_sync: SyncMechanism,
-    /// Fence value the producer signalled at. `0` outside fence mode.
     pub fence_value: u64,
 }
 
@@ -867,7 +704,6 @@ pub fn export_capture_frame_shared_handle(
     shared_handle_from_texture(&frame.d3d11_texture, frame.size, frame.format, frame.generation)
 }
 
-/// Describes the Windows proof path without owning COM/WinRT objects yet.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WebView2CompositionCapturePlan {
     pub requires_composition_controller: bool,
@@ -887,11 +723,6 @@ impl Default for WebView2CompositionCapturePlan {
     }
 }
 
-/// Placeholder bridge for the first hard proof point.
-///
-/// The implementation must prove either D3D11 shared-handle import into D3D12
-/// or a D3D11On12 copy into a D3D12 shared resource before the adapter can
-/// honestly advertise interactive `ImportedTexture` support.
 pub trait D3D11ToDx12Bridge {
     fn bridge_frame(
         &self,
@@ -899,8 +730,6 @@ pub trait D3D11ToDx12Bridge {
     ) -> Result<WebView2Dx12SharedFrame, WebSurfaceError>;
 }
 
-/// Bridge implementation for capture paths that can already produce a
-/// D3D12-openable DXGI shared handle.
 #[derive(Clone, Debug, Default)]
 pub struct DxgiSharedHandleBridge;
 
@@ -958,8 +787,6 @@ fn with_borrowed_composition_visual<R>(
         ));
     }
 
-    // SAFETY: relies on the callers' contract (`capture_visual_frame_once*` are
-    // unsafe fns requiring a live Visual); this helper checks only for null.
     unsafe { Visual::from_raw_borrowed(&raw) }
         .ok_or_else(|| {
             WebSurfaceError::Platform(
@@ -981,8 +808,6 @@ fn shared_handle_from_texture(
         ))
     })?;
 
-    // SAFETY: `resource` is a live DXGI resource; the security attributes and name
-    // are null, as for an unnamed handle.
     let handle = unsafe {
         resource.CreateSharedHandle(
             None,
@@ -996,8 +821,6 @@ fn shared_handle_from_texture(
         ))
     })?;
 
-    // SAFETY: CreateSharedHandle returned one new NT handle, which moves into
-    // `OwnedHandle` exactly once.
     let owned_handle = unsafe {
         std::os::windows::io::OwnedHandle::from_raw_handle(handle.0 as *mut std::ffi::c_void)
     };

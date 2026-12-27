@@ -1,19 +1,10 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 impl WebView2CompositionProducer {
-    /// Start a WebView2 PNG preview without waiting; intended for event-loop redraw paths.
     pub fn request_snapshot_png(&mut self) -> Result<(), WebSurfaceError> {
         if self.pending_snapshot.is_some() {
             return Ok(());
         }
-        // SAFETY: a null HGLOBAL asks for a fresh stream-owned allocation; the returned
-        // IStream is an owned COM reference.
         let stream: IStream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }
             .map_err(platform("CreateStreamOnHGlobal"))?;
         let (tx, rx) = mpsc::channel::<windows::core::Result<()>>();
@@ -22,8 +13,6 @@ impl WebView2CompositionProducer {
                 let _ = tx.send(result);
                 Ok(())
             }));
-        // SAFETY: the WebView2 interfaces are owned by this producer, which is !Send, so
-        // this runs on the UI thread that created them; arguments are live locals.
         unsafe {
             self.webview.CapturePreview(
                 COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
@@ -36,7 +25,6 @@ impl WebView2CompositionProducer {
         Ok(())
     }
 
-    /// Return a completed preview, or `None` while WebView2 is still producing it.
     pub fn poll_snapshot_png(&mut self) -> Result<Option<Vec<u8>>, WebSurfaceError> {
         let Some((_, receiver)) = self.pending_snapshot.as_ref() else {
             return Ok(None);

@@ -1,25 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! `WKScriptMessageHandler` for the JS → host message bridge plus the
-//! companion user script that exposes
-//! `window.chrome.webview.postMessage` / `addEventListener('message',
-//! ...)` shims (matching the WebView2 JS API) on top of WebKit's
-//! `window.webkit.messageHandlers.<NAME>` machinery.
-//!
-//! Also home to the context-menu interception path: a separate user
-//! script + `WKScriptMessageHandler` pair that captures
-//! `contextmenu` events, suppresses WebKit's default `NSMenu`, and
-//! pushes a [`crate::NavigationEvent::ContextMenuRequested`] event
-//! onto the producer's nav-event queue. Apple's
-//! `webView:contextMenuConfigurationForElement:completionHandler:`
-//! is iOS-only — the macOS `WKUIDelegate` has no public hook for
-//! context menus, so we go through the JS layer to stay clear of
-//! `_WK*` SPI.
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -33,28 +11,8 @@ use crate::{NavigationEvent, WebSurfaceEvent};
 
 use super::nav_delegate::WebSurfaceEventQueue;
 
-/// JS bridge handler name. JS-side code reaches the host via
-/// `window.webkit.messageHandlers.<NAME>.postMessage(...)`. The shim
-/// installed in [`HOST_BRIDGE_USER_SCRIPT`] wraps that under a
-/// WebView2-compatible `window.chrome.webview` API so consumers can
-/// write portable code.
 pub(super) const HOST_BRIDGE_HANDLER_NAME: &str = "scryingHostBridge";
 
-/// User-script injected at document start that builds a
-/// `window.chrome.webview` shim around
-/// `window.webkit.messageHandlers.scryingHostBridge.postMessage`.
-///
-/// The shim mirrors the WebView2 JS API:
-///
-/// - JS → host: `window.chrome.webview.postMessage(s)`.
-/// - Host → JS: handlers registered via
-///   `window.chrome.webview.addEventListener('message', cb)` are
-///   invoked with `{data: payload}`. The host calls
-///   `window.chrome.webview._dispatchHostMessage(payload)` via
-///   `evaluateJavaScript:` (see [`super::WkWebViewProducer::post_web_message`]).
-///
-/// Idempotent: re-runs (e.g. after a same-document navigation) skip
-/// if the shim is already present.
 pub(super) const HOST_BRIDGE_USER_SCRIPT: &str = r#"(function() {
     if (window.chrome && window.chrome.webview && window.chrome.webview._dispatchHostMessage) return;
     var listeners = [];
@@ -93,9 +51,6 @@ pub(super) struct ScriptMessageHandlerState {
 }
 
 define_class!(
-    // SAFETY:
-    // - The superclass NSObject has no subclassing requirements.
-    // - `ScriptMessageHandler` does not implement `Drop`.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
     #[ivars = ScriptMessageHandlerState]
@@ -103,16 +58,10 @@ define_class!(
 
     unsafe impl NSObjectProtocol for ScriptMessageHandler {}
 
-    // SAFETY: signature matches Apple's `WKScriptMessageHandler` protocol.
     unsafe impl WKScriptMessageHandler for ScriptMessageHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _ucc: &WKUserContentController, message: &WKScriptMessage) {
-            // SAFETY: WebKit passes `message` live for this delegate call on the main thread.
             let body = unsafe { message.body() };
-            // The trait contract is "string messages." JS senders that
-            // need to pass structured payloads should `JSON.stringify`
-            // host-side; non-string bodies are dropped here rather
-            // than coerced to lossy string forms.
             if let Some(ns_string) = body.downcast_ref::<NSString>() {
                 let message = ns_string.to_string();
                 if let Ok(mut queue) = self.ivars().messages.lock() {
@@ -138,47 +87,12 @@ impl ScriptMessageHandler {
             messages,
             web_surface_events,
         });
-        // SAFETY: NSObject's `init` returns a valid initialized instance.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// Handler name for the context-menu intercept channel. The
-/// companion user script in [`CONTEXT_MENU_USER_SCRIPT`] posts to
-/// `window.webkit.messageHandlers.scryingContextMenu`.
 pub(super) const CONTEXT_MENU_HANDLER_NAME: &str = "scryingContextMenu";
 
-/// User script injected at document start that captures
-/// `contextmenu` events at the capture phase, walks the click
-/// target's ancestor chain to recover the closest enclosing
-/// `<a href>` and `<img src>`, posts a NUL-delimited 5-field
-/// payload to the [`CONTEXT_MENU_HANDLER_NAME`] handler, and
-/// — by default — suppresses WebKit's engine-default `NSMenu`
-/// via `event.preventDefault()`.
-///
-/// **Suppression is gated** on `window.__scryingSuppressContextMenu`:
-///
-/// - `undefined` (default at document start) → suppressed
-/// - `false` → engine default menu is allowed to show alongside
-///   the host event
-/// - any other truthy value → suppressed
-///
-/// `WebSurfaceSettings::default_context_menus_enabled = Some(true)`
-/// flips the flag to `false` via `evaluateJavaScript:` after
-/// `apply_settings`. Observability (the message-handler payload)
-/// fires regardless — the host always learns about the right-click,
-/// only WebKit's default UI is conditional.
-///
-/// Payload format (NUL bytes between fields, no quoting): `page_url
-/// \0 x \0 y \0 link_url \0 image_url`. Empty link / image fields
-/// arrive as zero-length strings and decode to `Option::None` on
-/// the host side. NUL is not a legal character in URLs or in
-/// JavaScript number-to-string output, so the delimiter is
-/// unambiguous without escaping — the matching parser lives in
-/// [`ContextMenuMessageHandler::did_receive`].
-///
-/// Idempotent: re-runs (e.g. after a same-document navigation) do
-/// nothing.
 pub(super) const CONTEXT_MENU_USER_SCRIPT: &str = r#"(function() {
     if (window.__scryingContextMenuInstalled) return;
     window.__scryingContextMenuInstalled = true;
@@ -205,7 +119,7 @@ pub(super) const CONTEXT_MENU_USER_SCRIPT: &str = r#"(function() {
         ].join('\u0000');
         try {
             window.webkit.messageHandlers.scryingContextMenu.postMessage(payload);
-        } catch (_) { /* handler not yet wired */ }
+        } catch (_) { }
         if (window.__scryingSuppressContextMenu !== false) {
             e.preventDefault();
         }
@@ -214,9 +128,6 @@ pub(super) const CONTEXT_MENU_USER_SCRIPT: &str = r#"(function() {
 "#;
 
 define_class!(
-    // SAFETY:
-    // - The superclass NSObject has no subclassing requirements.
-    // - `ContextMenuMessageHandler` does not implement `Drop`.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
     #[ivars = Arc<Mutex<NavState>>]
@@ -224,7 +135,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for ContextMenuMessageHandler {}
 
-    // SAFETY: signature matches Apple's `WKScriptMessageHandler` protocol.
     unsafe impl WKScriptMessageHandler for ContextMenuMessageHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(
@@ -232,8 +142,6 @@ define_class!(
             _ucc: &WKUserContentController,
             message: &WKScriptMessage,
         ) {
-            // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-            // objc2 marks it unsafe because the framework contract is unchecked.
             let body = unsafe { message.body() };
             let Some(ns_string) = body.downcast_ref::<NSString>() else {
                 return;
@@ -262,39 +170,12 @@ define_class!(
 impl ContextMenuMessageHandler {
     pub(super) fn new(mtm: MainThreadMarker, nav_state: Arc<Mutex<NavState>>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(nav_state);
-        // SAFETY: NSObject's `init` returns a valid initialized instance.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// Handler name for the WebRTC capture-lifecycle channel.
 pub(super) const MEDIA_CAPTURE_HANDLER_NAME: &str = "scryingMediaCapture";
 
-/// User script that monkey-patches
-/// `navigator.mediaDevices.getUserMedia` so the host can observe
-/// when the page is actively capturing audio / video. WebKit fires
-/// no public-API "camera in use" callback; the only hooks are the
-/// permission-grant moment (already exposed via
-/// [`crate::PermissionRequest`]) and inspecting active streams
-/// from JS.
-///
-/// On each successful `getUserMedia` call the wrapper increments
-/// per-kind track counters and posts the new totals. When a track
-/// fires `ended` (user revoked permission, page called `track.stop()`,
-/// device disconnected) the counters decrement and a fresh post
-/// fires. The native side receives `audio:N,video:M` strings and
-/// emits a [`crate::NavigationEvent::MediaCaptureStateChanged`]
-/// event.
-///
-/// Caveats:
-///
-/// - Pages that replace `navigator.mediaDevices` or
-///   `getUserMedia` *before* this script runs (we inject at
-///   `AtDocumentStart`) escape the wrap. Document-end injection
-///   would be more robust against late page-side replacement but
-///   would miss the very-first capture call.
-/// - Counters reset to zero on each top-level navigation
-///   (the user-script re-runs and a new closure is installed).
 pub(super) const MEDIA_CAPTURE_USER_SCRIPT: &str = r#"(function() {
     if (window.__scryingMediaCaptureInstalled) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
@@ -305,7 +186,7 @@ pub(super) const MEDIA_CAPTURE_USER_SCRIPT: &str = r#"(function() {
             window.webkit.messageHandlers.scryingMediaCapture.postMessage(
                 'audio:' + audioCount + ',video:' + videoCount
             );
-        } catch (_) { /* handler not yet wired */ }
+        } catch (_) { }
     }
     var origGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = function(constraints) {
@@ -327,9 +208,6 @@ pub(super) const MEDIA_CAPTURE_USER_SCRIPT: &str = r#"(function() {
 "#;
 
 define_class!(
-    // SAFETY:
-    // - The superclass NSObject has no subclassing requirements.
-    // - `MediaCaptureMessageHandler` does not implement `Drop`.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
     #[ivars = Arc<Mutex<NavState>>]
@@ -337,7 +215,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for MediaCaptureMessageHandler {}
 
-    // SAFETY: signature matches Apple's `WKScriptMessageHandler` protocol.
     unsafe impl WKScriptMessageHandler for MediaCaptureMessageHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(
@@ -345,14 +222,10 @@ define_class!(
             _ucc: &WKUserContentController,
             message: &WKScriptMessage,
         ) {
-            // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-            // objc2 marks it unsafe because the framework contract is unchecked.
             let body = unsafe { message.body() };
             let Some(ns_string) = body.downcast_ref::<NSString>() else {
                 return;
             };
-            // Format: "audio:<u32>,video:<u32>" — fixed, generated
-            // by the user script above. Bail on any deviation.
             let raw = ns_string.to_string();
             let mut audio: Option<u32> = None;
             let mut video: Option<u32> = None;
@@ -382,31 +255,12 @@ define_class!(
 impl MediaCaptureMessageHandler {
     pub(super) fn new(mtm: MainThreadMarker, nav_state: Arc<Mutex<NavState>>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(nav_state);
-        // SAFETY: NSObject's `init` returns a valid initialized instance.
         unsafe { msg_send![super(this), init] }
     }
 }
 
-/// Handler name for the drag-and-drop observability channel.
 pub(super) const DROP_HANDLER_NAME: &str = "scryingDrop";
 
-/// User script that observes `drop` events at the capture phase
-/// and reports drops with external content (files, URLs, images)
-/// to the host. *Does not* call `event.preventDefault()` — the
-/// page still gets the standard JS `drop` event and WKWebView's
-/// default behavior (e.g. file → navigate) still runs. Pure
-/// observability.
-///
-/// Drops originating from inside the page (e.g. a list-reorder
-/// drag, where `dataTransfer` only carries internal types) are
-/// filtered out so the host doesn't drown in intra-page noise.
-/// The heuristic: at least one of (a) `files.length > 0`,
-/// (b) `types` includes `text/uri-list`, (c) `types` has an
-/// `image/*` MIME.
-///
-/// Payload (NUL-delimited 4 fields): `x \0 y \0 file_count \0
-/// primary_url`. Empty primary_url field decodes to `None`. Idempotent
-/// across same-document navigations.
 pub(super) const DROP_USER_SCRIPT: &str = r#"(function() {
     if (window.__scryingDropInstalled) return;
     window.__scryingDropInstalled = true;
@@ -430,8 +284,6 @@ pub(super) const DROP_USER_SCRIPT: &str = r#"(function() {
             }
         }
         if (!primaryUrl) {
-            // Some sources (Safari, some image drags) put the URL
-            // in text/plain instead of text/uri-list.
             primaryUrl = e.dataTransfer.getData('text/plain') || '';
         }
         var payload = [
@@ -442,15 +294,12 @@ pub(super) const DROP_USER_SCRIPT: &str = r#"(function() {
         ].join('\u0000');
         try {
             window.webkit.messageHandlers.scryingDrop.postMessage(payload);
-        } catch (_) { /* handler not yet wired */ }
+        } catch (_) { }
     }, true);
 })();
 "#;
 
 define_class!(
-    // SAFETY:
-    // - The superclass NSObject has no subclassing requirements.
-    // - `DropMessageHandler` does not implement `Drop`.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
     #[ivars = Arc<Mutex<NavState>>]
@@ -458,7 +307,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for DropMessageHandler {}
 
-    // SAFETY: signature matches Apple's `WKScriptMessageHandler` protocol.
     unsafe impl WKScriptMessageHandler for DropMessageHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(
@@ -466,8 +314,6 @@ define_class!(
             _ucc: &WKUserContentController,
             message: &WKScriptMessage,
         ) {
-            // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-            // objc2 marks it unsafe because the framework contract is unchecked.
             let body = unsafe { message.body() };
             let Some(ns_string) = body.downcast_ref::<NSString>() else {
                 return;
@@ -496,7 +342,6 @@ define_class!(
 impl DropMessageHandler {
     pub(super) fn new(mtm: MainThreadMarker, nav_state: Arc<Mutex<NavState>>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(nav_state);
-        // SAFETY: NSObject's `init` returns a valid initialized instance.
         unsafe { msg_send![super(this), init] }
     }
 }

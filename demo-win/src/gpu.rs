@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 pub(crate) fn validate_imported_pixels(
     imported: &scrying::ImportedTexture,
     device: &wgpu::Device,
@@ -157,7 +151,6 @@ pub(crate) async fn create_host_device() -> Result<
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
-            // wgpu 30 limit bucketing, off to keep the adapter's real limits.
             apply_limit_buckets: false,
         })
         .await

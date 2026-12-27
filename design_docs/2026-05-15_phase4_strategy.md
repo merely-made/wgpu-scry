@@ -461,6 +461,8 @@ questions follow.
       class of headless-platform limitation as (β) resize. Mouse + pen
       paths unaffected; touch end-to-end belongs in a non-headless
       target or behind a producer-provided `wpe_view_set_gesture_controller`.
+      **2026-12-23:** the producer now refuses touch with `Unsupported`, and
+      the translation and its test are gone.
 - [x] **4c.4.2** Drag input — investigated and resolved as
       "intentionally Unsupported." Drag-from-host into a webview is a
       *capture-mode-wide limitation* shared by macOS (which documents

@@ -1,19 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Native-frame import: import platform-native GPU texture handles
-//! (D3D12 NT-handle today, IOSurface and DMABUF eventually) into wgpu
-//! textures owned by the host device.
-//!
-//! Derived structurally from the per-platform `rendering_context/` shape
-//! in the [Slint Servo embedding example][1] and adapted to take native
-//! handles directly (no surfman GL FBO bridge).
-//!
-//! [1]: https://github.com/slint-ui/slint/tree/master/examples/servo
-
 mod error;
 mod sync;
 
@@ -43,7 +27,6 @@ pub use sync_dx12::Dx12FenceSynchronizer;
 #[cfg(target_os = "macos")]
 pub use sync_metal::MetalSharedEventSynchronizer;
 
-/// The wgpu graphics backend in use on the host device.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum InteropBackend {
@@ -53,42 +36,26 @@ pub enum InteropBackend {
     Unknown,
 }
 
-/// Discriminant for [`NativeFrame`] variants without carrying frame data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum NativeFrameKind {
     Dx12SharedTexture,
-    /// MTLTexture reference (Apple platforms). The producer creates the
-    /// MTLTexture itself — typically by bridging a `CVPixelBuffer` /
-    /// `IOSurfaceRef` from ScreenCaptureKit through
-    /// `[MTLDevice newTextureWithDescriptor:iosurface:plane:]` — and
-    /// hands the resulting `*mut MTLTexture` to the importer.
     MetalTextureRef,
-    /// Linux WPE DMABUF frame. The producer exports one or more DMABUF
-    /// plane file descriptors plus a DRM format/modifier and optional
-    /// external semaphore fd for explicit Vulkan ordering.
     DmaBufImage,
 }
 
-/// Whether a particular interop capability is available on this device.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CapabilityStatus {
     Supported,
-    /// The operation exists, but the backend drops or cannot represent part
-    /// of the requested contract. The detail is deliberately public so a
-    /// host can choose a fallback without probing by trial and error.
     Partial(&'static str),
     Unsupported(UnsupportedReason),
 }
 
-/// The set of [`NativeFrameKind`]s a producer can emit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProducerCapabilities {
     pub supported_frames: Vec<NativeFrameKind>,
 }
 
-/// Wraps a `wgpu::Device` and `wgpu::Queue` together with the detected
-/// backend.
 #[derive(Clone, Debug)]
 pub struct HostWgpuContext {
     pub device: wgpu::Device,
@@ -106,19 +73,12 @@ impl HostWgpuContext {
     }
 }
 
-/// Options that control how [`WgpuTextureImporter`] processes each frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ImportOptions {
-    /// Legacy permission for producer-plus-import helpers to retry a native
-    /// GPU import as a CPU frame plus host upload. `false` maps to
-    /// [`FrameTransfer::GpuOnly`]; `true` maps to [`FrameTransfer::PreferGpu`].
-    /// Kept as the sole public field so existing struct literals remain valid.
     pub allow_copy_fallback: bool,
 }
 
 impl ImportOptions {
-    /// Convert the legacy boolean to the explicit transfer policy used by the
-    /// producer-plus-import entry point.
     pub const fn transfer(&self) -> crate::FrameTransfer {
         if self.allow_copy_fallback {
             crate::FrameTransfer::PreferGpu
@@ -128,7 +88,6 @@ impl ImportOptions {
     }
 }
 
-/// A successfully imported wgpu texture, ready for use in a render pipeline.
 #[derive(Debug)]
 pub struct ImportedTexture {
     pub texture: wgpu::Texture,
@@ -138,30 +97,13 @@ pub struct ImportedTexture {
     pub consumer_sync: SyncMechanism,
 }
 
-/// A frame backed by a D3D12 resource shared via a DXGI NT handle.
-///
-/// Obtain the handle by calling `IDXGIResource1::CreateSharedHandle` on
-/// your `ID3D12Resource` (or the equivalent on a D3D11 producer). The
-/// the safe constructor takes ownership of the exported handle and closes it
-/// when the frame's RAII custody is dropped. The importer opens its own D3D12
-/// reference via `ID3D12Device::OpenSharedHandle`.
 #[derive(Debug)]
 pub struct Dx12SharedTexture {
     pub size: PhysicalSize<u32>,
     pub format: wgpu::TextureFormat,
     pub generation: u64,
     pub producer_sync: SyncMechanism,
-    /// Fence value the producer signalled at on its `ID3D11Fence` /
-    /// `ID3D12Fence` (opened from
-    /// [`Dx12FenceSynchronizer::shared_handle`]). The synchronizer waits
-    /// for this value on the wgpu D3D12 queue before the next consumer
-    /// submit.
-    ///
-    /// Only meaningful when `producer_sync == SyncMechanism::ExplicitFence`.
-    /// `0` for the keyed-mutex path; the synchronizer treats `0` as "no
-    /// wait recorded for this frame".
     pub fence_value: u64,
-    /// Shared RAII custody of the NT handle. Windows only.
     #[cfg(target_os = "windows")]
     pub(crate) resource: grafting::Dx12SharedResource,
 }
@@ -208,13 +150,6 @@ impl Dx12SharedTexture {
         )
     }
 
-    /// Construct a frame from a raw handle whose ownership is transferred.
-    ///
-    /// # Safety
-    ///
-    /// `handle` must be a valid, non-null NT handle with one close obligation
-    /// owned by the caller. Scry takes that obligation and closes it when the
-    /// frame's RAII custody is dropped.
     #[deprecated(note = "adopt the handle as an `OwnedHandle` and use `from_owned_handle`")]
     #[cfg(target_os = "windows")]
     pub unsafe fn from_raw_owned_handle(
@@ -229,8 +164,6 @@ impl Dx12SharedTexture {
             return None;
         }
         use std::os::windows::io::{FromRawHandle, OwnedHandle};
-        // SAFETY: non-null (checked above), and this function's contract gives the
-        // caller's single close obligation to Scry.
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         Some(Self::from_owned_handle(
             size,
@@ -243,44 +176,15 @@ impl Dx12SharedTexture {
     }
 }
 
-/// A frame backed by an `MTLTexture` from a Metal producer.
-///
-/// The producer is responsible for creating the `MTLTexture` (typically
-/// by bridging an `IOSurfaceRef` from ScreenCaptureKit's
-/// `CMSampleBuffer` through
-/// `[MTLDevice newTextureWithDescriptor:iosurface:plane:]`). The safe
-/// constructor takes a retained Objective-C reference, and the frame releases
-/// that retain when dropped. Producers that keep using the same texture must
-/// retain their own reference as well.
-///
-/// The producer should use the **host's** `MTLDevice` (acquired via
-/// `wgpu::Device::as_hal::<Metal>().raw_device()`) so the resulting
-/// texture is usable on the host's wgpu queue without cross-device
-/// migration.
 #[derive(Debug)]
 pub struct MetalTextureRef {
     pub size: PhysicalSize<u32>,
     pub format: wgpu::TextureFormat,
     pub generation: u64,
     pub producer_sync: SyncMechanism,
-    /// Retained `MTLTexture` custody. Apple platforms only.
     #[cfg(target_os = "macos")]
     pub(crate) raw_metal_texture:
         objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLTexture>>,
-    /// `MTLSharedEvent` value the producer signals at after the
-    /// per-frame Metal blit completes. Consumers that opt in to
-    /// explicit synchronization (`producer_sync ==
-    /// SyncMechanism::ExplicitMetalEvent`) wait for this value via
-    /// `MTLCommandBuffer::encodeWaitForEvent:value:` on their own
-    /// queue before sampling the texture, against the
-    /// `MTLSharedEvent` exposed via
-    /// [`crate::WkWebViewProducer::metal_shared_event`].
-    ///
-    /// Only meaningful when `producer_sync ==
-    /// SyncMechanism::ExplicitMetalEvent`. `0` for the implicit-
-    /// IOSurface-coherence path; the synchronizer treats `0` as
-    /// "no wait recorded for this frame," matching the
-    /// [`Dx12SharedTexture::fence_value`] convention.
     pub signal_value: u64,
 }
 
@@ -306,26 +210,12 @@ impl MetalTextureRef {
         }
     }
 
-    /// Move the frame's retained texture into another safe importer.
-    ///
-    /// Read `size`, `format`, `generation`, `producer_sync` and `signal_value`
-    /// before consuming this value. The caller must preserve the declared
-    /// synchronization (including the producer's shared event) alongside the
-    /// texture. This transfers the existing retain; it does not borrow a raw
-    /// pointer or wait for producer completion.
     pub fn into_retained(
         self,
     ) -> objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLTexture>> {
         self.raw_metal_texture
     }
 
-    /// Construct a frame from a raw `MTLTexture *` with one transferred retain.
-    ///
-    /// # Safety
-    ///
-    /// `raw_metal_texture` must be a non-null pointer with a retain owned by
-    /// the caller. Scry takes that retain and releases it when the frame is
-    /// dropped.
     #[deprecated(note = "adopt the retain as a `Retained` and use `from_retained`")]
     pub unsafe fn from_raw_retained(
         size: PhysicalSize<u32>,
@@ -335,8 +225,6 @@ impl MetalTextureRef {
         signal_value: u64,
         raw_metal_texture: *mut std::ffi::c_void,
     ) -> Option<Self> {
-        // SAFETY: this function's contract requires a non-null `MTLTexture *` with a
-        // retain the caller hands over.
         let raw_metal_texture = unsafe {
             objc2::rc::Retained::from_raw(
                 raw_metal_texture
@@ -354,10 +242,6 @@ impl MetalTextureRef {
     }
 }
 
-/// Copyable metadata for one plane of a Linux DMABUF image.
-///
-/// `buffer_index` selects an owned descriptor in the containing
-/// [`DmaBufImage`]. A standalone plane never owns a descriptor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DmaBufPlane {
     buffer_index: usize,
@@ -387,7 +271,6 @@ impl DmaBufPlane {
     }
 }
 
-/// A Linux WPE frame exported as DMABUF planes.
 #[derive(Debug)]
 pub struct DmaBufImage {
     pub size: PhysicalSize<u32>,
@@ -411,8 +294,6 @@ impl DmaBufImage {
 
 #[cfg(target_os = "linux")]
 impl DmaBufImage {
-    /// Build a frame from an owned descriptor table and copyable plane
-    /// metadata. Every supplied descriptor is closed if validation fails.
     pub fn from_owned_buffers(
         size: PhysicalSize<u32>,
         format: wgpu::TextureFormat,
@@ -456,13 +337,6 @@ impl DmaBufImage {
         })
     }
 
-    /// Build a frame by transferring owned raw descriptors.
-    ///
-    /// # Safety
-    ///
-    /// Every non-negative descriptor must be uniquely owned by the caller.
-    /// This function takes all descriptors immediately and closes every valid
-    /// one if validation fails. Repeating a numeric descriptor is invalid.
     #[deprecated(note = "adopt the descriptors as `OwnedFd`s and use `from_owned_buffers`")]
     pub unsafe fn from_owned_raw_buffers(
         size: PhysicalSize<u32>,
@@ -496,16 +370,11 @@ impl DmaBufImage {
             .into_iter()
             .map(|fd| {
                 custody.disarm(fd);
-                // SAFETY: this function's contract gives the caller's descriptors to Scry; they
-                // were checked non-negative and distinct above, and custody is disarmed
-                // first so each is owned once.
                 unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }
             })
             .collect();
         let semaphore = semaphore_fd.map(|fd| {
             custody.disarm(fd);
-            // SAFETY: this function's contract gives the caller's descriptor to Scry; it was
-            // checked non-negative and distinct above, and custody is disarmed first.
             unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }
         });
         Self::from_owned_buffers(
@@ -525,15 +394,11 @@ impl DmaBufImage {
         self.buffers.len()
     }
 
-    /// Borrow one descriptor from the owned buffer table. The returned
-    /// descriptor cannot outlive the frame and must not be closed by callers.
     pub fn buffer_fd(&self, buffer_index: usize) -> Option<std::os::fd::BorrowedFd<'_>> {
         use std::os::fd::AsFd;
         self.buffers.get(buffer_index).map(|fd| fd.as_fd())
     }
 
-    /// Borrow the semaphore descriptor for diagnostics. The frame retains
-    /// ownership and callers must not close it.
     pub fn semaphore_fd(&self) -> Option<i32> {
         use std::os::fd::AsRawFd;
         self.semaphore.as_ref().map(|fd| fd.as_raw_fd())
@@ -623,15 +488,11 @@ impl RawFdCustody {
 impl Drop for RawFdCustody {
     fn drop(&mut self) {
         for raw_fd in &self.raw_fds {
-            // SAFETY: custody holds only descriptors not yet moved into an `OwnedFd`, each
-            // once, so each is closed once.
             unsafe { libc::close(*raw_fd) };
         }
     }
 }
 
-/// A native frame from a producer, ready to be imported by a
-/// [`TextureImporter`].
 #[non_exhaustive]
 pub enum NativeFrame {
     Dx12SharedTexture(Dx12SharedTexture),
@@ -657,7 +518,6 @@ impl NativeFrame {
     }
 }
 
-/// Imports a [`NativeFrame`] into a `wgpu::Texture`.
 pub trait TextureImporter {
     fn import_frame(
         &self,
@@ -665,12 +525,6 @@ pub trait TextureImporter {
         _options: &ImportOptions,
     ) -> Result<ImportedTexture, InteropError>;
 
-    /// Import one already-acquired frame under a transfer policy. This method
-    /// cannot reacquire a CPU frame after native import fails; use
-    /// [`WgpuTextureImporter::import_from_producer`] for producer-controlled
-    /// `PreferGpu` fallback. Existing importers keep working through this
-    /// default native-frame path; CPU upload is provided by
-    /// [`WgpuTextureImporter`].
     fn import_surface_frame(
         &self,
         frame: crate::WebSurfaceFrame,
@@ -698,27 +552,12 @@ pub trait TextureImporter {
     }
 }
 
-/// Main entry point. Create one per wgpu device, reuse across frames.
 pub struct WgpuTextureImporter {
     host: HostWgpuContext,
     synchronizer: Box<dyn InteropSynchronizer>,
 }
 
 impl WgpuTextureImporter {
-    /// Default importer.
-    ///
-    /// - **macOS**: [`MetalSharedEventSynchronizer`] — accepts
-    ///   both `SyncMechanism::None` (legacy) and
-    ///   `SyncMechanism::ExplicitMetalEvent` (the macOS WKWebView
-    ///   producer's per-frame `MTLSharedEvent` signal).
-    ///   Consumer-side wait insertion is currently a no-op
-    ///   because IOSurface coherence already covers correctness
-    ///   on Apple silicon, but the synchronizer accepts the
-    ///   advertised mechanism so the producer's
-    ///   `MetalTextureRef::producer_sync ==
-    ///   SyncMechanism::ExplicitMetalEvent` doesn't hit the
-    ///   strict-rejection path on import.
-    /// - **Other platforms**: [`ImplicitOnlySynchronizer`].
     pub fn new(host: HostWgpuContext) -> Self {
         #[cfg(target_os = "macos")]
         let synchronizer: Box<dyn InteropSynchronizer> = Box::new(MetalSharedEventSynchronizer);
@@ -730,7 +569,6 @@ impl WgpuTextureImporter {
         Self { host, synchronizer }
     }
 
-    /// Importer with a custom [`InteropSynchronizer`].
     pub fn with_synchronizer(
         host: HostWgpuContext,
         synchronizer: Box<dyn InteropSynchronizer>,
@@ -742,10 +580,6 @@ impl WgpuTextureImporter {
         &self.host
     }
 
-    /// Import one frame from a producer using an explicit transfer policy.
-    /// `PreferGpu` requests a native frame first and performs a CPU-frame
-    /// acquisition plus host upload if the producer or host cannot use the
-    /// native import path.
     pub fn import_from_producer(
         &self,
         producer: &mut dyn crate::WebSurfaceProducer,
@@ -755,9 +589,6 @@ impl WgpuTextureImporter {
             .map(|(texture, _path)| texture)
     }
 
-    /// Import a producer frame and report the transfer route that actually
-    /// completed. In `PreferGpu`, `Cpu` is returned only after the producer
-    /// supplies CPU pixels and the host upload succeeds.
     pub fn import_from_producer_with_path(
         &self,
         producer: &mut dyn crate::WebSurfaceProducer,
@@ -821,9 +652,6 @@ impl WgpuTextureImporter {
         }
     }
 
-    /// Nonblocking counterpart to [`Self::import_from_producer_with_path`].
-    /// Returns `Ok(None)` while capture is pending, including while a
-    /// `PreferGpu` request is awaiting either its GPU frame or CPU fallback.
     pub fn try_import_from_producer_with_path(
         &self,
         producer: &mut dyn crate::WebSurfaceProducer,
@@ -907,9 +735,6 @@ impl WgpuTextureImporter {
         Ok(Some((imported, crate::TransferPath::Cpu)))
     }
 
-    /// Compatibility bridge for the legacy `allow_copy_fallback` field.
-    /// `true` selects PreferGpu; `false` is strict GpuOnly. New callers should
-    /// use [`Self::import_from_producer`] with a [`crate::FrameTransfer`].
     pub fn import_from_producer_with_options(
         &self,
         producer: &mut dyn crate::WebSurfaceProducer,
@@ -1081,9 +906,6 @@ fn import_dx12_shared_texture(
             });
         }
 
-        // Delegate the generic OpenSharedHandle -> wgpu import to grafting (the
-        // shared interop core). The frame owns a shared RAII custody token, and
-        // the Graft frame consumes a clone of that token for the import.
         let producer_sync = match frame.producer_sync {
             SyncMechanism::ExplicitFence => grafting::SyncMechanism::ExplicitFence,
             SyncMechanism::None => grafting::SyncMechanism::None,
@@ -1132,7 +954,6 @@ fn import_metal_texture_ref(
 }
 
 fn detect_backend(device: &wgpu::Device) -> InteropBackend {
-    // SAFETY: `as_hal` is only probed for `is_some()`; no HAL object escapes.
     unsafe {
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
         if device.as_hal::<wgpu::wgc::api::Vulkan>().is_some() {
@@ -1179,11 +1000,8 @@ mod tests {
 
         let _fd_lock = crate::lock_fd_table();
         let mut fds = [0; 2];
-        // SAFETY: `fds` is a live two-element array, as pipe expects.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        // SAFETY: closes the write end, which this test owns and does not use again.
         unsafe { libc::close(fds[1]) };
-        // SAFETY: the read end is owned by this test and handed over once.
         let buffer = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) };
         let frame = NativeFrame::DmaBufImage(
             DmaBufImage::from_owned_buffers(

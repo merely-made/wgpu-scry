@@ -1,21 +1,8 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Configuration for [`super::WebKit6Producer`].
-
 use std::path::PathBuf;
 use std::time::Duration;
 
 use dpi::PhysicalSize;
 
-/// Configuration for [`super::WebKit6Producer::new`]. Same shape as
-/// the GTK 3 producer's
-/// [`crate::webkitgtk_producer::WebKitGtkProducerConfig`] —
-/// physical size, offset (informational on the offscreen path),
-/// data directory, and bounded timeouts for blocking helpers.
 #[derive(Clone, Debug)]
 pub struct WebKit6ProducerConfig {
     pub size: PhysicalSize<u32>,

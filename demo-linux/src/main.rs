@@ -1,22 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Minimal Linux runtime probe for scrying's WebKitGTK producer.
-//!
-//! Hosts a [`WebKitGtkProducer`] in an offscreen WebKit page, drives a
-//! navigation, takes a CPU-RGBA snapshot, and writes it to disk.
-//!
-//! ```sh
-//! cargo run -p demo-linux                                  # default HTML page → snapshot.png
-//! cargo run -p demo-linux -- --url https://example.com
-//! cargo run -p demo-linux -- --snapshot-test               # exit-1 on empty / missing frame
-//! cargo run -p demo-linux -- --transfer-test               # CpuOnly positive + GpuOnly refusal
-//! cargo run -p demo-linux -- --probe-only                  # capability probe + exit
-//! ```
-
 #![cfg(target_os = "linux")]
 
 use std::collections::HashMap;
@@ -43,11 +24,9 @@ font:bold 64px system-ui,sans-serif">scrying · linux</body></html>"#;
 const SCRIPTED_HTML: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>scrying scripted</title></head>
 <body><script>
-// Echo every host → page message back with an "echo:" prefix.
 window.chrome.webview.addEventListener('message', function(e) {
     window.chrome.webview.postMessage('echo:' + e.data);
 });
-// Tell the host we're loaded.
 window.chrome.webview.postMessage('hello from page');
 </script></body></html>"#;
 
@@ -78,19 +57,6 @@ setInterval(()=>window.chrome.webview.postMessage('stress:'+n),1000);
 </script></body></html>"#;
 
 fn main() -> ExitCode {
-    // WebKitGTK 2.40+ uses a DMABUF-based renderer plus accelerated
-    // compositing by default. Both paths require GDK to successfully
-    // create a GL context, which can fail with `GDK is not able to
-    // create a GL context: The current backend does not support
-    // OpenGL` on some GTK 3 + Wayland setups even when GL itself works
-    // fine for other processes. The CPU snapshot path
-    // (`webkit_web_view_get_snapshot` → cairo `ImageSurface`) does not
-    // benefit from accelerated compositing, so force the software
-    // rendering path. Hosts that need AC for a future GPU capture path
-    // should leave these unset and ensure GDK can create a GL context
-    // on their target session.
-    // Safety: env-var writes must happen before any other thread spawns;
-    // `main` is single-threaded at this point.
     unsafe {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
@@ -213,8 +179,6 @@ fn print_help() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
 
-    // Capability probe first — exercises detect() + probe() against the
-    // current build's feature flags.
     let caps = WebSurfaceCapabilities::probe(None);
     println!("backend: {:?}", caps.backend);
     println!("preferred mode: {:?}", caps.preferred_mode);
@@ -230,9 +194,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         WebKitGtkProducerConfig::new(PhysicalSize::new(args.width, args.height), &data_dir);
     let mut producer = if args.scheme_test || args.download_test {
         let mut schemes: HashMap<String, UrlSchemeHandlerFn> = HashMap::new();
-        // The `scry://` scheme serves either an HTML page (for the
-        // scheme test) or a fixed-bytes attachment when the path
-        // starts with `/download/` (for the download test).
         schemes.insert(
             "scry".to_string(),
             Arc::new(|uri: &str| {
@@ -480,11 +441,6 @@ const TEXT_HTML: &str = r#"<!doctype html>
        oninput="window.chrome.webview.postMessage('value=' + this.value)">
 </body></html>"#;
 
-/// Drag-and-drop forwarding smoke. Loads a page with a drop zone
-/// listening for `dragenter` / `drop` events; sends the same trio
-/// through `send_drag_input` (Enter → Over → Drop) and asserts the
-/// page-side handlers observe both endpoints. JS-synthesis path
-/// only — `event.dataTransfer.files` is empty.
 fn run_drag_test(
     producer: &mut WebKitGtkProducer,
     nav_timeout: Duration,
@@ -509,7 +465,6 @@ fn run_drag_test(
         other => return Err(format!("FAIL: dragenter — got {other:?}").into()),
     }
 
-    // Required for drop to fire — page must preventDefault on dragover.
     producer.send_drag_input(DragInput {
         kind: DragEventKind::Over,
         virtual_keys: no_mods,
@@ -536,10 +491,6 @@ fn run_drag_test(
     }
 }
 
-/// IME-commit / send_text smoke. Loads a page with an `<input
-/// autofocus>` that postMessages its value on every `input` event;
-/// pushes the string "hi" through `send_text` and asserts the page
-/// observes the accumulated value.
 fn run_text_test(
     producer: &mut WebKitGtkProducer,
     nav_timeout: Duration,
@@ -547,16 +498,12 @@ fn run_text_test(
     println!("loading text-test page");
     producer.navigate_to_string(TEXT_HTML, nav_timeout)?;
 
-    // Drain any stale focus events from the autofocus on page load.
     while producer.poll_navigation_event().is_some() {}
     while producer.poll_web_message().is_some() {}
 
     println!("sending text \"hi\"");
     producer.send_text("hi")?;
 
-    // Expect two messages: "value=h", "value=hi". The page fires
-    // `input` after each keystroke updates the field. Drain them and
-    // assert the final state.
     let mut last_value: Option<String> = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -604,10 +551,6 @@ const IME_HTML: &str = r#"<!doctype html>
        font:16px system-ui">
 </body></html>"#;
 
-/// Cursor-shape reporting smoke. Moves the mouse over a styled
-/// anchor and asserts `poll_cursor_shape` returns
-/// [`CursorShape::Pointer`] — surfaced via
-/// `mouse-target-changed`'s hit-test context.
 fn run_cursor_test(
     producer: &mut WebKitGtkProducer,
     nav_timeout: Duration,
@@ -644,10 +587,6 @@ fn run_cursor_test(
     }
 }
 
-/// IME / focus-tracking smoke. Loads a page with an `<input
-/// type="email" autofocus>`, asserts the injected JS focus observer
-/// posts `TextInputFocused` with the right element-kind / input-type
-/// metadata.
 fn run_ime_test(
     producer: &mut WebKitGtkProducer,
     nav_timeout: Duration,
@@ -679,16 +618,6 @@ fn run_ime_test(
     }
 }
 
-/// Download lifecycle smoke. Pre-writes a known payload to a temp
-/// file, asks WebKit to download it (via `webkit_web_view_download_uri`
-/// against the `file://` URL), polls for `DownloadStarted` +
-/// `DownloadFinished` events, and verifies the destination file
-/// matches.
-///
-/// `file://` is used (rather than the `scry://` custom scheme) because
-/// WebKit's download path bypasses custom URI scheme handlers — those
-/// fire on resource-load only. A round-trip through the network
-/// process needs a "real" scheme.
 fn run_download_test(producer: &WebKitGtkProducer) -> Result<(), Box<dyn std::error::Error>> {
     let payload = b"scrying download payload\n";
     let source_path = std::env::temp_dir().join("scrying-download-source.bin");
@@ -732,8 +661,6 @@ fn run_download_test(producer: &WebKitGtkProducer) -> Result<(), Box<dyn std::er
         None => return Err("FAIL: DownloadFinished never fired".into()),
     }
 
-    // Confirm the bytes round-tripped to the producer's downloads
-    // directory.
     let on_disk = std::fs::read(&destination)
         .map_err(|e| format!("FAIL: cannot read {destination:?}: {e}"))?;
     if on_disk == payload {
@@ -761,11 +688,6 @@ const POPUP_HTML: &str = r#"<!doctype html>
    text-decoration:none;color:#92400e;font:bold 20px system-ui">popup link</a>
 </body></html>"#;
 
-/// New-window / popup intercept smoke. Clicks a `target="_blank"`
-/// anchor via our native GdkEvent path (isTrusted=true, counts as a
-/// user gesture so WebKit doesn't pop-block) and asserts that
-/// `connect_create` fires with the popup URL — surfaced as a
-/// `NavigationEvent::NewWindowRequested`.
 fn run_popup_test(
     producer: &mut WebKitGtkProducer,
     nav_timeout: Duration,
@@ -773,11 +695,8 @@ fn run_popup_test(
     println!("loading popup-test page");
     producer.navigate_to_string(POPUP_HTML, nav_timeout)?;
 
-    // Drain any nav events from the load itself so we don't get a
-    // stale match from the predicate.
     while let Some(_) = producer.poll_navigation_event() {}
 
-    // Centre of the anchor (x=50..350, y=50..110).
     let target = (200, 80);
     let no_mods = MouseVirtualKeys::default();
     println!("clicking popup anchor @ {target:?}");
@@ -812,10 +731,6 @@ fn run_popup_test(
     }
 }
 
-/// Custom URL scheme smoke. The producer was built with a `scry://`
-/// scheme handler that returns an HTML body postMessage-ing the
-/// served URI back; navigating to `scry://hello` should result in
-/// the host observing that message.
 fn run_scheme_test(
     producer: &mut WebKitGtkProducer,
     nav_timeout: Duration,
@@ -835,10 +750,6 @@ fn run_scheme_test(
     }
 }
 
-/// Cookie store round-trip smoke. Sets a cookie, reads it back via
-/// `request_cookies_for_url`, asserts the value matches; then
-/// deletes and re-reads to confirm absence. No navigation involved
-/// — exercises the `WebsiteDataManager` cookie store directly.
 fn run_cookie_test(producer: &WebKitGtkProducer) -> Result<(), Box<dyn std::error::Error>> {
     let url = "http://test.local/path";
     let cookie = Cookie {
@@ -879,9 +790,6 @@ fn run_cookie_test(producer: &WebKitGtkProducer) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-/// Verify that two producers configured with different WebsiteDataManager
-/// directories do not share persistent cookies. This is a browser-store test,
-/// not a check of the capability flag or of separate in-memory contexts.
 fn run_profile_test(size: PhysicalSize<u32>) -> Result<(), Box<dyn std::error::Error>> {
     let root = std::env::temp_dir().join(format!("scrying-profile-test-{}", std::process::id()));
     if root.exists() {
@@ -955,10 +863,6 @@ fn run_profile_test(size: PhysicalSize<u32>) -> Result<(), Box<dyn std::error::E
     result
 }
 
-/// Synthesized input smoke. Loads a page with mouse + keyboard
-/// handlers that postMessage back, then drives `send_mouse_input` /
-/// `send_keyboard_input` and asserts the page-side listeners observed
-/// the synthesized events.
 fn run_input_test(
     producer: &mut WebKitGtkProducer,
     nav_timeout: Duration,
@@ -966,13 +870,8 @@ fn run_input_test(
     println!("loading input-test page");
     producer.navigate_to_string(INPUT_HTML, nav_timeout)?;
 
-    // Focus the page so document-level keyboard listeners have a
-    // target. `move_focus` is a no-op for handlers attached to
-    // `document` itself, but worth calling — it'll matter once we
-    // upgrade to native GdkEvent dispatch.
     producer.move_focus(FocusReason::Programmatic)?;
 
-    // Centre of the button (x=100..300, y=100..160).
     let target = (200, 130);
     let no_mods = MouseVirtualKeys::default();
 
@@ -1019,7 +918,7 @@ fn run_input_test(
     println!("sending keydown 'a'");
     producer.send_keyboard_input(KeyboardInput {
         kind: KeyEventKind::Down,
-        virtual_key_code: 0x41, // 'A' physical key
+        virtual_key_code: 0x41,
         characters: "a".to_string(),
         characters_ignoring_modifiers: "a".to_string(),
         modifiers: KeyModifierFlags::default(),
@@ -1040,10 +939,6 @@ fn run_input_test(
     Ok(())
 }
 
-/// Bidirectional JS-messaging smoke. The page sends `"hello from page"`
-/// at load time; the host then posts `"ping"` and the page echoes
-/// `"echo:ping"` back. Both round-trips must complete or the mode
-/// fails with a non-zero exit.
 fn run_scripted(
     producer: &mut WebKitGtkProducer,
     nav_timeout: Duration,

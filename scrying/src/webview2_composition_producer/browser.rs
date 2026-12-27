@@ -1,9 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 impl WebView2CompositionProducer {
@@ -19,13 +13,9 @@ impl WebView2CompositionProducer {
             .environment
             .cast::<ICoreWebView2Environment15>()
             .map_err(platform("environment.cast<ICoreWebView2Environment15>"))?;
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         let find_options = unsafe { environment15.CreateFindOptions() }
             .map_err(platform("Environment15.CreateFindOptions"))?;
         let query = CoTaskMemPWSTR::from(query);
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe {
             find_options
                 .SetFindTerm(*query.as_ref().as_pcwstr())
@@ -48,8 +38,6 @@ impl WebView2CompositionProducer {
             .webview
             .cast::<ICoreWebView2_28>()
             .map_err(platform("webview.cast<ICoreWebView2_28>"))?;
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         let find = unsafe { webview28.Find() }.map_err(platform("WebView2_28.Find"))?;
         let pending = self.pending_find.clone();
         let find_for_completion = find.clone();
@@ -57,8 +45,6 @@ impl WebView2CompositionProducer {
             FindStartCompletedHandler::create(Box::new(move |result: windows::core::Result<()>| {
                 let next = result
                     .map_err(|err| err.message().to_string())
-                    // SAFETY: WebView2 completed the find, so `find_for_completion` is a live COM
-                    // reference; the out-parameters are live locals.
                     .and_then(|()| unsafe {
                         let mut match_count = 0i32;
                         let mut active_match_index = 0i32;
@@ -79,12 +65,8 @@ impl WebView2CompositionProducer {
                 }
                 Ok(())
             }));
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe { find.Start(&find_options, &handler) }.map_err(platform("Find.Start"))?;
         if options.backwards {
-            // SAFETY: calls a method on a live COM reference held in this scope; pointer
-            // arguments are live locals or buffers sized for the call.
             unsafe { find.FindPrevious() }.map_err(platform("Find.FindPrevious"))?;
         }
         Ok(())
@@ -102,11 +84,7 @@ impl WebView2CompositionProducer {
             .webview
             .cast::<ICoreWebView2_28>()
             .map_err(platform("webview.cast<ICoreWebView2_28>"))?;
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         let find = unsafe { webview28.Find() }.map_err(platform("WebView2_28.Find"))?;
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe { find.Stop() }.map_err(platform("Find.Stop"))
     }
 
@@ -118,8 +96,6 @@ impl WebView2CompositionProducer {
             .environment
             .cast::<ICoreWebView2Environment6>()
             .map_err(platform("environment.cast<ICoreWebView2Environment6>"))?;
-        // SAFETY: the WebView2 interfaces are owned by this producer, which is !Send, so
-        // this runs on the UI thread that created them; arguments are live locals.
         let print_settings = unsafe { environment6.CreatePrintSettings() }
             .map_err(platform("Environment6.CreatePrintSettings"))?;
         let webview16 = self
@@ -142,8 +118,6 @@ impl WebView2CompositionProducer {
                 Ok(())
             },
         ));
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe { webview16.PrintToPdfStream(&print_settings, &handler) }
             .map_err(platform("WebView2_16.PrintToPdfStream"))
     }
@@ -160,8 +134,6 @@ impl WebView2CompositionProducer {
             .webview
             .cast::<ICoreWebView2_16>()
             .map_err(platform("webview.cast<ICoreWebView2_16>"))?;
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         unsafe { webview16.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER) }
             .map_err(platform("WebView2_16.ShowPrintUI"))?;
         Ok(true)
@@ -182,8 +154,6 @@ pub(super) fn install_context_menu_bridge(webview: &ICoreWebView2) -> Result<(),
                 return null;
             }};
             window.addEventListener("contextmenu", event => {{
-                // Trusted pointer/keyboard gestures have a native menu
-                // callback. Only bridge synthetic DOM requests.
                 if (event.isTrusted) return;
                 const target = event.target;
                 const link = closest(target, "a[href]");
@@ -281,11 +251,6 @@ pub(super) fn install_text_input_bridge(webview: &ICoreWebView2) -> Result<(), W
             let lastPayload = "";
             let scheduled = false;
             const emit = body => {{
-                // Always emit focus transitions: the host needs them to set up
-                // IME state even if the per-element payload happens to repeat.
-                // Dedup the noisy cases: consecutive blurs (password keeps
-                // re-publishing) and identical change pulses (selectionchange
-                // / scroll storms with no actual movement).
                 if (body === "blurred" && lastPayload === "blurred") return;
                 if (body.startsWith("changed\t") && body === lastPayload) return;
                 lastPayload = body;
@@ -472,33 +437,19 @@ pub(super) fn register_context_menu_requested_handler(
     let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
         if let Some(args) = args {
             let mut point = POINT::default();
-            // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-            // any out-parameter is a live local.
             let _ = unsafe { args.Location(&mut point) };
             let mut page_url = String::new();
             let mut link_url = None;
             let mut image_url = None;
-            // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-            // any out-parameter is a live local.
             if let Ok(target) = unsafe { args.ContextMenuTarget() } {
-                // SAFETY: calls a method on a live COM reference held in this scope; pointer
-                // arguments are live locals or buffers sized for the call.
                 page_url = unsafe { read_pwstr_from(|out| target.PageUri(out)) };
-                // SAFETY: calls a method on a live COM reference held in this scope; pointer
-                // arguments are live locals or buffers sized for the call.
                 if unsafe { read_bool_from(|out| target.HasLinkUri(out)) } {
-                    // SAFETY: calls a method on a live COM reference held in this scope; pointer
-                    // arguments are live locals or buffers sized for the call.
                     let uri = unsafe { read_pwstr_from(|out| target.LinkUri(out)) };
                     if !uri.is_empty() {
                         link_url = Some(uri);
                     }
                 }
-                // SAFETY: calls a method on a live COM reference held in this scope; pointer
-                // arguments are live locals or buffers sized for the call.
                 if unsafe { read_bool_from(|out| target.HasSourceUri(out)) } {
-                    // SAFETY: calls a method on a live COM reference held in this scope; pointer
-                    // arguments are live locals or buffers sized for the call.
                     let uri = unsafe { read_pwstr_from(|out| target.SourceUri(out)) };
                     if !uri.is_empty() {
                         image_url = Some(uri);
@@ -506,8 +457,6 @@ pub(super) fn register_context_menu_requested_handler(
                 }
             }
             let allow_default_menu = default_context_menus_enabled.load(Ordering::Relaxed);
-            // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-            // any out-parameter is a live local.
             unsafe { args.SetHandled(!allow_default_menu)? };
             callbacks.navigation(NavigationEvent::ContextMenuRequested {
                 page_url,
@@ -520,8 +469,6 @@ pub(super) fn register_context_menu_requested_handler(
         Ok(())
     }));
     let mut token = 0i64;
-    // SAFETY: the WebView2 interface is live and owned by this producer on its UI
-    // thread; the handler and the token out-parameter are live locals.
     unsafe { webview11.add_ContextMenuRequested(&handler, &mut token) }
         .map_err(platform("add_ContextMenuRequested"))?;
     Ok(token)
@@ -536,11 +483,7 @@ pub(super) fn register_web_resource_response_received_handler(
         .map_err(platform("webview.cast<ICoreWebView2_2>"))?;
     let handler = WebResourceResponseReceivedEventHandler::create(Box::new(move |_, args| {
         if let Some(args) = args
-            // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-            // any out-parameter is a live local.
             && let Ok(response) = unsafe { args.Response() }
-            // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-            // any out-parameter is a live local.
             && let Ok(headers) = unsafe { response.Headers() }
         {
             if response_headers_have_set_cookie(&headers)
@@ -553,8 +496,6 @@ pub(super) fn register_web_resource_response_received_handler(
         Ok(())
     }));
     let mut token = 0i64;
-    // SAFETY: the WebView2 interface is live and owned by this producer on its UI
-    // thread; the handler and the token out-parameter are live locals.
     unsafe { webview2.add_WebResourceResponseReceived(&handler, &mut token) }
         .map_err(platform("add_WebResourceResponseReceived"))?;
     Ok(token)
@@ -565,45 +506,31 @@ fn response_headers_have_set_cookie(
 ) -> bool {
     let name = CoTaskMemPWSTR::from("Set-Cookie");
     let mut contains = windows::core::BOOL::default();
-    // SAFETY: calls a method on a live COM reference held in this scope; pointer
-    // arguments are live locals or buffers sized for the call.
     if unsafe { headers.Contains(*name.as_ref().as_pcwstr(), &mut contains) }.is_ok()
         && contains.as_bool()
     {
         return true;
     }
-    // SAFETY: calls a method on a live COM reference held in this scope; pointer
-    // arguments are live locals or buffers sized for the call.
     let Ok(iterator) = (unsafe { headers.GetIterator() }) else {
         return false;
     };
     loop {
         let mut has_current = windows::core::BOOL::default();
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         if unsafe { iterator.HasCurrentHeader(&mut has_current) }.is_err() || !has_current.as_bool()
         {
             return false;
         }
         let mut header_name = PWSTR::null();
         let mut header_value = PWSTR::null();
-        // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-        // frees it exactly once.
         if unsafe { iterator.GetCurrentHeader(&mut header_name, &mut header_value) }.is_err() {
             return false;
         }
-        // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-        // frees it exactly once.
         let header_name = unsafe { consume_pwstr(header_name) };
-        // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-        // frees it exactly once.
         let _ = unsafe { consume_pwstr(header_value) };
         if header_name.eq_ignore_ascii_case("set-cookie") {
             return true;
         }
         let mut has_next = windows::core::BOOL::default();
-        // SAFETY: calls a method on a live COM reference held in this scope; pointer
-        // arguments are live locals or buffers sized for the call.
         if unsafe { iterator.MoveNext(&mut has_next) }.is_err() || !has_next.as_bool() {
             return false;
         }

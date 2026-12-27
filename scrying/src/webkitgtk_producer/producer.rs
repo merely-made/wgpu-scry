@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! [`WebKitGtkProducer`] struct, construction, and shared inherent helpers.
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -16,8 +8,6 @@ use webkit2gtk::{
     CookieManagerExt, CookiePersistentStorage, WebContext, WebView, WebViewExt, WebsiteDataManager,
     WebsiteDataManagerExt,
 };
-// `webkit2gtk::gio::Cancellable::NONE` is reached through the
-// `webkit2gtk` re-export in `run_input_js`; no separate import.
 
 use crate::{CursorShape, UrlSchemeHandlerFn, WebSurfaceCapabilities, WebSurfaceError};
 
@@ -30,17 +20,10 @@ use super::navigation::{NavState, install_load_signals};
 use super::scheme_handler;
 use super::script_message;
 
-/// Linux WebKitGTK producer.
-///
-/// Hosts an offscreen `WebKitWebView` and emits CPU RGBA snapshots via
-/// [`crate::WebSurfaceProducer::acquire_frame`]. See the
-/// [module docs](super) for the broader architecture.
 pub struct WebKitGtkProducer {
     pub(crate) capabilities: WebSurfaceCapabilities,
     pub(crate) webview: WebView,
     pub(crate) offscreen: gtk::OffscreenWindow,
-    /// WebContext and data manager held for lifetime: the WebView's
-    /// internal page references them and they must outlive it.
     pub(crate) _context: WebContext,
     pub(crate) _data_manager: WebsiteDataManager,
     pub(crate) size: PhysicalSize<u32>,
@@ -51,28 +34,15 @@ pub struct WebKitGtkProducer {
     pub(crate) snapshot_in_flight: Cell<bool>,
     pub(crate) snapshot_size: Cell<PhysicalSize<u32>>,
     pub(crate) nav_state: Rc<RefCell<NavState>>,
-    /// FIFO of page → host messages pushed by the
-    /// `script-message-received::scry` signal handler and drained by
-    /// [`crate::WebSurfaceProducer::poll_web_message`].
     pub(crate) web_messages: Rc<RefCell<VecDeque<String>>>,
-    /// Latest cursor shape requested by WebKit's `mouse-target-changed`
-    /// signal. Drained by [`crate::WebSurfaceProducer::poll_cursor_shape`].
     pub(crate) cursor_shape: Rc<RefCell<Option<CursorShape>>>,
 }
 
 impl WebKitGtkProducer {
-    /// Construct the producer. Initializes GTK if needed (must be on
-    /// the GTK main thread), creates a persistent `WebContext` rooted
-    /// at `config.data_dir`, builds the offscreen WebView, and wires
-    /// load-event signal handlers.
     pub fn new(config: WebKitGtkProducerConfig) -> Result<Self, WebSurfaceError> {
         Self::new_with_url_schemes(config, HashMap::new())
     }
 
-    /// Construct the producer with custom URL scheme handlers
-    /// registered against the producer's `WebContext` before the
-    /// `WebView` is built — so the very first navigation can already
-    /// resolve `myapp://...` URIs.
     pub fn new_with_url_schemes(
         config: WebKitGtkProducerConfig,
         url_schemes: HashMap<String, UrlSchemeHandlerFn>,
@@ -153,29 +123,20 @@ impl WebKitGtkProducer {
         })
     }
 
-    /// Monotonic per-frame generation counter (mirrors the Windows /
-    /// macOS producers' frame-id semantics).
     pub(crate) fn next_generation(&self) -> u64 {
         let next = self.generation.get().saturating_add(1);
         self.generation.set(next);
         next
     }
 
-    /// Current configured offset, in DIPs (informational with the
-    /// offscreen capture path).
     pub fn offset(&self) -> (f32, f32) {
         self.offset
     }
 
-    /// Current configured render size, in physical pixels.
     pub fn size(&self) -> PhysicalSize<u32> {
         self.size
     }
 
-    /// Fire-and-forget JS dispatch — used by the input-forwarding path
-    /// to push synthesized DOM events at page handlers. No completion
-    /// callback because input is one-way; the JS errors out silently if
-    /// the page doesn't have a sensible target element.
     pub(crate) fn run_input_js(&self, js: &str) {
         self.webview.evaluate_javascript(
             js,

@@ -1,30 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! D3D12 explicit fence synchronizer for cross-API texture handoff.
-//!
-//! Pairs a wgpu D3D12 consumer with a separate D3D11/D3D12 producer via a
-//! `D3D12_FENCE_FLAG_SHARED` fence:
-//!
-//! 1. The synchronizer creates a shared fence on the wgpu D3D12 device and
-//!    exports an NT handle via [`ID3D12Device::CreateSharedHandle`].
-//! 2. The producer opens its own reference to the fence
-//!    (`ID3D11Device5::OpenSharedFence` for D3D11 producers,
-//!    `ID3D12Device::OpenSharedHandle` for D3D12 producers) using
-//!    [`Dx12FenceSynchronizer::shared_handle`].
-//! 3. Per frame, the producer signals the fence at the value carried in
-//!    [`Dx12SharedTexture::fence_value`](super::Dx12SharedTexture::fence_value).
-//! 4. `producer_complete` queues [`ID3D12CommandQueue::Wait`] on the wgpu
-//!    D3D12 queue, gating any subsequent submit on the producer reaching
-//!    that value.
-//!
-//! D3D12 queue waits are queue-level and persist across submits, so the
-//! `producer_complete` injection point is correct even when multiple frames
-//! are imported before a single render submit.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::{
@@ -39,8 +12,6 @@ use crate::native_frame::{
     NativeFrame, SyncMechanism,
 };
 
-/// Synchronizer that uses a shared D3D12 fence to gate consumer submits on
-/// producer rendering completion.
 #[derive(Debug)]
 pub struct Dx12FenceSynchronizer {
     fence: ID3D12Fence,
@@ -49,18 +20,10 @@ pub struct Dx12FenceSynchronizer {
     next_value: AtomicU64,
 }
 
-// SAFETY: D3D12 device-child interfaces are free-threaded COM objects, the
-// shared HANDLE is only closed by this object's Drop, and `next_value` is the
-// only mutable Rust state. Queue Wait/Signal operations are thread-safe under
-// the D3D12 API contract.
 unsafe impl Send for Dx12FenceSynchronizer {}
-// SAFETY: see the Send rationale above. Shared access only invokes D3D12's
-// free-threaded queue/fence methods and atomic value allocation.
 unsafe impl Sync for Dx12FenceSynchronizer {}
 
 impl Dx12FenceSynchronizer {
-    /// Create a new shared fence on the host's wgpu D3D12 device and export
-    /// an NT handle for the producer.
     pub fn new(host: &HostWgpuContext) -> Result<Self, InteropError> {
         if host.backend != InteropBackend::Dx12 {
             return Err(InteropError::BackendMismatch {
@@ -69,9 +32,6 @@ impl Dx12FenceSynchronizer {
             });
         }
 
-        // SAFETY: the HAL device and queue are borrowed only to clone their COM
-        // references; the fence and shared handle created here are owned by the
-        // synchronizer.
         let (fence, queue, shared_handle) = unsafe {
             let hal_device = host.device.as_hal::<wgpu::wgc::api::Dx12>().ok_or(
                 InteropError::BackendMismatch {
@@ -110,21 +70,14 @@ impl Dx12FenceSynchronizer {
         })
     }
 
-    /// The shared NT handle for the producer's `OpenSharedFence` call.
-    /// The synchronizer closes this handle on drop.
     pub fn shared_handle(&self) -> HANDLE {
         self.shared_handle
     }
 
-    /// Increment the fence counter and return the new value. Producers that
-    /// don't carry per-frame fence values in their frame structs can call
-    /// this to get the next signal value.
     pub fn advance(&self) -> u64 {
         self.next_value.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// The current fence value (highest value returned by [`advance`], or
-    /// `0` if `advance` has not been called).
     pub fn current_value(&self) -> u64 {
         self.next_value.load(Ordering::SeqCst)
     }
@@ -138,9 +91,6 @@ impl InteropSynchronizer for Dx12FenceSynchronizer {
     ) -> Result<(), InteropError> {
         match mechanism {
             SyncMechanism::ExplicitFence => {
-                // Prefer the per-frame fence value carried in the frame
-                // struct; fall back to the synchronizer's internal counter
-                // for callers that use `advance()` directly.
                 let value = match frame {
                     NativeFrame::Dx12SharedTexture(dx_frame) if dx_frame.fence_value > 0 => {
                         dx_frame.fence_value
@@ -150,8 +100,6 @@ impl InteropSynchronizer for Dx12FenceSynchronizer {
                 if value == 0 {
                     return Ok(());
                 }
-                // SAFETY: `queue` and `fence` are live COM references held by the synchronizer;
-                // Wait only enqueues a GPU-side wait on the producer's value.
                 unsafe {
                     self.queue
                         .Wait(&self.fence, value)
@@ -179,8 +127,6 @@ impl InteropSynchronizer for Dx12FenceSynchronizer {
 impl Drop for Dx12FenceSynchronizer {
     fn drop(&mut self) {
         if !self.shared_handle.is_invalid() {
-            // SAFETY: the handle was created by this synchronizer, checked valid, and is
-            // closed only here.
             unsafe {
                 let _ = CloseHandle(self.shared_handle);
             }

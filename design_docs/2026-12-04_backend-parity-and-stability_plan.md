@@ -1,6 +1,7 @@
 # Backend parity and stability plan
 
-**Status (2026-12-12): in progress.** Windows callback ordering verified.
+**Status (2026-12-23): in progress.** Windows callback ordering verified. D3 and
+D4 add the key codes and the scrying 0.9 release, neither started.
 
 ## Goal
 
@@ -21,6 +22,15 @@ stability gate for every backend.
   release. Every other shared name follows Scry; see
   `wgpu-weld/design_docs/2026-11-01_producer_gates_plan.md`, D8.
   Links: area public API · summary AddressChanged and bytes_received replace SourceChanged and bytes_written in the next breaking release
+- **D3. Key codes are Windows ones (Mark, 2026-12-23).** New. Asked whether
+  `KeyboardInput.virtual_key_code` is a hardware code or a Windows one:
+  "Windows key codes", which each Linux backend translates.
+  Links: area browser events · summary virtual_key_code is a Windows key code, and each Linux backend translates it
+- **D4. The two renames land now (Mark, 2026-12-23).** Refines D2,
+  which held them for the next breaking release. Asked
+  whether to land them or keep holding: "Now", by releasing scrying 0.9 and a
+  new welding and moving Inker, wgpu-cue and Turnstone the same day.
+  Links: area public API · summary scrying 0.9 and a new welding carry the renames, and their three consumers move the same day
 
 ## Phases and done-conditions
 
@@ -34,6 +44,33 @@ stability gate for every backend.
   A virtual-host attachment reports its actual destination, final progress
   and completion in order, writes the expected bytes and leaves its source
   page able to reply. Preserve cancellation and interruption as distinct results.
+
+### Key codes
+
+WPE passes the value on as a hardware code with no keysym
+(`scrying/src/wpe_producer/input.rs:96`). WebKitGTK 4.1 uses it as the hardware
+code and, when there is no character, as the keysym too
+(`scrying/src/webkitgtk_producer/input_native.rs:173`, `:301`). The key events
+that WebKitGTK 6 synthesizes in JavaScript already treat it as `keyCode`.
+
+- WPE and WebKitGTK 4.1 turn the Windows code into a keysym and a hardware
+  code. A printable key takes its keysym from its character.
+- A page on each of them receives Enter, Backspace, Tab, an arrow and Ctrl with
+  a letter with the right `key` and `code`, shown by a test.
+- WKWebView gets the value as an AppKit key code
+  (`scrying/src/wkwebview_producer/trait_impl.rs:515`), which a Windows code is
+  not. The question to Mark named Linux only; macOS needs the same translation
+  for the field to mean one thing.
+
+### scrying 0.9
+
+- `AddressChanged` and `bytes_received` are on `main` here and Weld's half on
+  `main` there, both from their `scry-names` branches. The 20 uncommitted files
+  in this repository's `scry-names` worktree hold formatting only.
+- scrying 0.9 and a new welding are on crates.io. Inker, wgpu-cue and
+  Turnstone, which bound `scrying` below 0.9 and `welding` to 0.15, build
+  against them.
+- The two branches and their worktrees are gone.
 
 
 ### Dependency and newcomer path

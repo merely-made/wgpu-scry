@@ -13,13 +13,14 @@ the app's macOS **Screen Recording** permission and an explicit successful
 libraries plus a Vulkan-capable GPU bootstrap in a Wayland session. Scry
 returns `Unsupported` for runtime resize; a fresh page remains 1024×768 after
 a request for 320×240. Upstream WPE implements the headless resize vfunc, so
-this is the producer's fixed-render-target limit, not an absent upstream vfunc.
-Set the intended dimensions at construction. Touch dispatch can block and
-persistent browser profiles are unavailable. Two producers were constructed in
-one process and independently navigated; each returned its own DMABUF frame,
-but pixels were not compared. Repeated lifecycle behavior and more than two
-concurrent producers remain unverified. WPE has no native child-overlay or
-web-process recovery path. See the [WPE deployment
+this is the producer's fixed-render-target limit, not an absent upstream
+vfunc. Set the intended dimensions at construction. Touch input is refused
+with `Unsupported`, and persistent browser profiles are unavailable. Two
+producers were constructed in one process and independently navigated; each
+returned its own DMABUF frame, but pixels were not compared. Repeated
+lifecycle behavior and more than two concurrent producers remain unverified.
+WPE has no native child-overlay or web-process recovery path. See the [WPE
+deployment
 constraints](../docs/wpe-deployment.md#constraints-before-installing) before
 setup.
 
@@ -57,7 +58,7 @@ Linux WebKitGTK 4.1 build prerequisites on Debian/Ubuntu:
 sudo apt install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
-For wgpu 30 hosts, the registry dependency is `scrying = "0.8"`. The
+For wgpu 30 hosts, the registry dependency is `scrying = "0.9"`. The
 workspace demos share wgpu 30. The crate retains explicit `wgpu-28` and
 `wgpu-29` compatibility features for existing consumers; select those with
 default features disabled. `scrying::wgpu` re-exports the selected types.
@@ -189,6 +190,7 @@ The Windows producer ([`webview2_composition_producer::WebView2CompositionProduc
 - `NewWindowRequested` event routing for `target="_blank"` / `window.open(...)`, with the default WebView2 popup suppressed so the host owns tab creation
 - `ProcessFailed` routing to `NavigationEvent::ContentProcessTerminated`, plus DevTools-protocol diagnostic calls for bounded crash/recovery smokes
 - `register_virtual_host_handler(host, handler)` for app-owned `https://{host}/...` content via WebView2 `WebResourceRequested`, using the same `UrlSchemeResponse` body/header shape as macOS custom schemes
+- `set_request_filter(Some(filter))` puts each request to the host before it leaves, and again at every redirect. The filter gets the address, the method, the kind of request, the page shown and who asked, and answers `RequestDecision::{Allow, Block, Redirect(address)}`. It runs on the UI thread, and the request waits for it, so it must be quick. A blocked page leaves the one before it in place; anything else that is blocked gets an empty 403. Web sockets and a shared worker's own requests are not asked about.
 - `DownloadStarting` routing to `NavigationEvent::DownloadStarted` / `DownloadProgress` / `DownloadFinished` / `DownloadCancelled`, with `set_download_handler`, `cancel_download`, `pause_download`, `resume_download`, and `can_resume_download` for host-owned destinations and live WebView2 operation control. WebView2 does not expose a portable offline resume-data blob through this path, so cancelled/interrupted events still carry `resume_data: None`.
 - `BasicAuthenticationRequested` routing to `NavigationEvent::AuthChallenged` plus `set_auth_handler` for host-supplied HTTP Basic credentials. Challenges matching an active download URL are reported as `AuthSource::Download`; WebView2 otherwise surfaces Basic auth at the WebView level.
 - `PermissionRequested` routing through `set_permission_handler` for camera, microphone, and sensor-like prompts

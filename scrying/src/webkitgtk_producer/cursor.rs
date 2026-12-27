@@ -1,23 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Cursor-shape reporting via `WebKitWebView::mouse-target-changed`.
-//!
-//! WebKitGTK fires `mouse-target-changed` whenever the hovered DOM
-//! element changes, with a `HitTestResult` carrying flags
-//! (link/image/media/editable/scrollbar/selection). We map that to
-//! the cross-platform [`crate::CursorShape`] enum and stash it on
-//! the producer for `poll_cursor_shape` to drain.
-//!
-//! `GdkWindow::notify::cursor` would surface the engine's chosen
-//! GdkCursor more faithfully (resize handles, wait, etc.), but in
-//! the offscreen-window setup the WebView's internal GdkWindow
-//! cursor doesn't always propagate to our `widget.window()`. The
-//! semantic hit-test path is more robust.
-
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -28,8 +8,6 @@ use crate::CursorShape;
 
 use super::producer::WebKitGtkProducer;
 
-// WebKitGTK hit-test context bitmask values (mirrors
-// `WebKitHitTestResultContext` in webkit2/WebKitHitTestResult.h).
 const HIT_TEST_CONTEXT_DOCUMENT: u32 = 1 << 1;
 const HIT_TEST_CONTEXT_LINK: u32 = 1 << 2;
 const HIT_TEST_CONTEXT_IMAGE: u32 = 1 << 3;
@@ -53,11 +31,6 @@ pub(crate) fn install(webview: &WebView, cursor_slot: &Rc<RefCell<Option<CursorS
 }
 
 impl WebKitGtkProducer {
-    /// Pump the GTK main loop until a cursor-shape matching
-    /// `predicate` is observed, or `timeout` elapses. Useful for
-    /// runtime smokes that need to assert on a specific shape after
-    /// a mouse-move; non-blocking hosts should use
-    /// [`crate::WebSurfaceProducer::poll_cursor_shape`].
     pub fn wait_for_cursor_shape<F: Fn(&CursorShape) -> bool>(
         &self,
         timeout: Duration,
@@ -80,10 +53,6 @@ impl WebKitGtkProducer {
 }
 
 fn shape_from_hit_test(context: u32) -> CursorShape {
-    // Precedence order: editable > link > scrollbar > selection >
-    // image / media > document. Page-author intent is captured well
-    // enough by the most-specific match — these flags don't combine
-    // in ways that confuse the precedence.
     if context & HIT_TEST_CONTEXT_EDITABLE != 0 {
         CursorShape::Text
     } else if context & HIT_TEST_CONTEXT_LINK != 0 {

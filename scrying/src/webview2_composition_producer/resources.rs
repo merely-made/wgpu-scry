@@ -1,20 +1,6 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
 use super::*;
 
 impl WebView2CompositionProducer {
-    /// Route requests for `https://{host}/...` through a host-provided
-    /// resource handler.
-    ///
-    /// WebView2 does not support arbitrary custom URL schemes the same way
-    /// WebKit does, so Windows uses virtual HTTPS hosts. Browser-shape hosts
-    /// can register stable app origins such as `mere.local` or
-    /// `settings.internal` and serve bytes through the same
-    /// [`UrlSchemeResponse`] shape macOS uses for `WKURLSchemeHandler`.
     pub fn register_virtual_host_handler(
         &mut self,
         host: impl Into<String>,
@@ -32,8 +18,6 @@ impl WebView2CompositionProducer {
         if was_new {
             let filter = format!("https://{host}/*");
             let filter = CoTaskMemPWSTR::from(filter.as_str());
-            // SAFETY: the WebView2 interfaces are owned by this producer, which is !Send, so
-            // this runs on the UI thread that created them; arguments are live locals.
             unsafe {
                 self.webview
                     .AddWebResourceRequestedFilter(
@@ -46,58 +30,45 @@ impl WebView2CompositionProducer {
         Ok(())
     }
 
-    fn ensure_web_resource_requested_handler(&mut self) -> Result<(), WebSurfaceError> {
+    pub(super) fn ensure_web_resource_requested_handler(&mut self) -> Result<(), WebSurfaceError> {
         if self.web_resource_requested_token.is_some() {
             return Ok(());
         }
 
         let handlers = self.resource_handlers.clone();
+        let requests = self.requests.clone();
         let environment = self.environment.clone();
-        let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        let handler = WebResourceRequestedEventHandler::create(Box::new(move |webview, args| {
             if let Some(args) = args {
-                // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-                // frees it exactly once.
                 let request = unsafe { args.Request()? };
                 let mut uri = PWSTR::null();
-                // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-                // frees it exactly once.
                 unsafe { request.Uri(&mut uri)? };
-                // SAFETY: WebView2 returned this CoTaskMem string to us, and `consume_pwstr`
-                // frees it exactly once.
                 let url = unsafe { consume_pwstr(uri) };
-                let Some(host) = virtual_host_from_https_url(&url) else {
-                    return Ok(());
+                let handler = virtual_host_from_https_url(&url).and_then(|host| {
+                    let handlers = handlers.lock().ok()?;
+                    handlers.get(&host).cloned()
+                });
+                let Some(handler) = handler else {
+                    return requests.answer(webview.as_ref(), &environment, &args, url);
                 };
-                let handler = handlers
-                    .lock()
-                    .ok()
-                    .and_then(|handlers| handlers.get(&host).cloned());
-                if let Some(handler) = handler {
-                    let response = handler(&url);
-                    let stream = stream_from_bytes(&response.body)?;
-                    let headers = web_resource_headers(&response);
-                    let reason = CoTaskMemPWSTR::from("OK");
-                    let headers = CoTaskMemPWSTR::from(headers.as_str());
-                    // SAFETY: calls a method on a live COM reference held in this scope; pointer
-                    // arguments are live locals or buffers sized for the call.
-                    let web_response = unsafe {
-                        environment.CreateWebResourceResponse(
-                            &stream,
-                            200,
-                            *reason.as_ref().as_pcwstr(),
-                            *headers.as_ref().as_pcwstr(),
-                        )?
-                    };
-                    // SAFETY: WebView2 passes this COM object live for the duration of the callback;
-                    // any out-parameter is a live local.
-                    unsafe { args.SetResponse(&web_response)? };
-                }
+                let response = handler(&url);
+                let stream = stream_from_bytes(&response.body)?;
+                let headers = web_resource_headers(&response);
+                let reason = CoTaskMemPWSTR::from("OK");
+                let headers = CoTaskMemPWSTR::from(headers.as_str());
+                let web_response = unsafe {
+                    environment.CreateWebResourceResponse(
+                        &stream,
+                        200,
+                        *reason.as_ref().as_pcwstr(),
+                        *headers.as_ref().as_pcwstr(),
+                    )?
+                };
+                unsafe { args.SetResponse(&web_response)? };
             }
             Ok(())
         }));
         let mut token = 0i64;
-        // SAFETY: the WebView2 interface is live and owned by this producer on its UI
-        // thread; the handler and the token out-parameter are live locals.
         unsafe {
             self.webview
                 .add_WebResourceRequested(&handler, &mut token)
@@ -167,13 +138,9 @@ fn push_web_resource_header(headers: &mut String, name: &str, value: &str) {
 }
 
 fn stream_from_bytes(bytes: &[u8]) -> windows::core::Result<IStream> {
-    // SAFETY: a null HGLOBAL asks for a fresh stream-owned allocation; the returned
-    // IStream is an owned COM reference.
     let stream: IStream = unsafe { CreateStreamOnHGlobal(HGLOBAL::default(), true) }?;
     if !bytes.is_empty() {
         let mut written = 0u32;
-        // SAFETY: `stream` is a live IStream; the pointer and length describe a local
-        // buffer, and the byte count out-parameter is a live local.
         unsafe {
             stream
                 .Write(
@@ -187,8 +154,6 @@ fn stream_from_bytes(bytes: &[u8]) -> windows::core::Result<IStream> {
             return Err(windows::core::Error::from(E_POINTER));
         }
     }
-    // SAFETY: calls a method on a live COM reference held in this scope; pointer
-    // arguments are live locals or buffers sized for the call.
     unsafe { stream.Seek(0, STREAM_SEEK_SET, None)? };
     Ok(stream)
 }

@@ -1,13 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! `NSHTTPCookie` ↔ [`Cookie`] translation helpers used by the
-//! producer's cookie-store API (`request_all_cookies` / `set_cookie`
-//! / `delete_cookie`). Pure functions — no producer state.
-
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
@@ -17,9 +7,6 @@ use objc2_foundation::{
 
 use crate::Cookie;
 
-/// Convert an `NSHTTPCookie` into our [`Cookie`] payload. All
-/// translations happen on the main thread inside the cookie-store
-/// completion block.
 pub(super) fn cookie_from_ns(ns_cookie: &NSHTTPCookie) -> Cookie {
     let expires_at = ns_cookie.expiresDate().map(|d| d.timeIntervalSince1970());
     Cookie {
@@ -35,30 +22,6 @@ pub(super) fn cookie_from_ns(ns_cookie: &NSHTTPCookie) -> Cookie {
     }
 }
 
-/// Build an `NSHTTPCookie` from our [`Cookie`] payload.
-///
-/// Default path: `NSHTTPCookie::cookieWithProperties:` with a
-/// dictionary built from the documented property keys. Returns
-/// `None` if the dictionary fails Apple's parser (typically:
-/// missing / malformed name / value / domain / path).
-///
-/// HttpOnly path: when `cookie.is_http_only` is `true`, the
-/// property-dictionary route can't represent that flag —
-/// Apple's documented set of property keys (`NSHTTPCookieName`,
-/// `NSHTTPCookieValue`, `NSHTTPCookieDomain`, `NSHTTPCookiePath`,
-/// `NSHTTPCookieSecure`, `NSHTTPCookieExpires`,
-/// `NSHTTPCookieMaximumAge`, etc.) does not include an
-/// HttpOnly key, and `NSHTTPCookie` only sets `isHTTPOnly` when
-/// it parses a `Set-Cookie` header that contains the
-/// `HttpOnly` attribute. We synthesize that header line and
-/// route through `cookiesWithResponseHeaderFields:forURL:` to
-/// faithfully round-trip the flag.
-///
-/// Booleans go in as `"TRUE"` / `"FALSE"` `NSString`s — Apple's
-/// docs explicitly support that, and it lets us avoid pulling
-/// `objc2_foundation/NSNumber` (not in default features) just
-/// for this. Expiry, when present, uses `NSDate` directly which
-/// `NSHTTPCookie::cookieWithProperties:` accepts.
 pub(super) fn ns_cookie_from(cookie: &Cookie) -> Option<Retained<NSHTTPCookie>> {
     if cookie.same_site.is_some() || cookie.partitioned {
         return None;
@@ -74,63 +37,30 @@ pub(super) fn ns_cookie_from(cookie: &Cookie) -> Option<Retained<NSHTTPCookie>> 
     let secure_ns = NSString::from_str(if cookie.is_secure { "TRUE" } else { "FALSE" });
 
     let mut keys: Vec<&NSString> = vec![
-        // SAFETY: reads an immutable framework string constant that is set at load time.
         unsafe { NSHTTPCookieName },
-        // SAFETY: reads an immutable framework string constant that is set at load time.
         unsafe { NSHTTPCookieValue },
-        // SAFETY: reads an immutable framework string constant that is set at load time.
         unsafe { NSHTTPCookieDomain },
-        // SAFETY: reads an immutable framework string constant that is set at load time.
         unsafe { NSHTTPCookiePath },
-        // SAFETY: reads an immutable framework string constant that is set at load time.
         unsafe { NSHTTPCookieSecure },
     ];
-    // Hold the strong refs alive so the `&AnyObject` slice we pass
-    // to `NSDictionary::from_slices` stays valid until the dict is
-    // built.
     let mut values: Vec<Retained<AnyObject>> = vec![
-        // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-        // objc2 marks it unsafe because the framework contract is unchecked.
         unsafe { Retained::cast_unchecked(name_ns) },
-        // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-        // objc2 marks it unsafe because the framework contract is unchecked.
         unsafe { Retained::cast_unchecked(value_ns) },
-        // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-        // objc2 marks it unsafe because the framework contract is unchecked.
         unsafe { Retained::cast_unchecked(domain_ns) },
-        // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-        // objc2 marks it unsafe because the framework contract is unchecked.
         unsafe { Retained::cast_unchecked(path_ns) },
-        // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-        // objc2 marks it unsafe because the framework contract is unchecked.
         unsafe { Retained::cast_unchecked(secure_ns) },
     ];
     if let Some(unix_ts) = cookie.expires_at {
         let date = NSDate::dateWithTimeIntervalSince1970(unix_ts);
-        // SAFETY: reads an immutable framework string constant that is set at load time.
         keys.push(unsafe { NSHTTPCookieExpires });
-        // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-        // objc2 marks it unsafe because the framework contract is unchecked.
         values.push(unsafe { Retained::cast_unchecked(date) });
     }
 
     let value_refs: Vec<&AnyObject> = values.iter().map(|v| &**v).collect();
     let dict = NSDictionary::from_slices(&keys, &value_refs);
-    // SAFETY: calls Objective-C on the main thread with live, retained arguments;
-    // objc2 marks it unsafe because the framework contract is unchecked.
     unsafe { NSHTTPCookie::cookieWithProperties(&dict) }
 }
 
-/// Build an `NSHTTPCookie` with `HttpOnly = true` by feeding a
-/// synthesized `Set-Cookie` response-header line through
-/// `NSHTTPCookie::cookiesWithResponseHeaderFields:forURL:`.
-///
-/// Set-Cookie syntax (RFC 6265): `name=value;
-/// Domain=<d>; Path=<p>; Max-Age=<n>; Secure; HttpOnly`. Use
-/// `Max-Age` rather than `Expires` so we don't have to format
-/// the date ourselves (Apple's parser handles both, and
-/// Max-Age is computed in seconds-from-now from the Unix
-/// timestamp).
 fn ns_cookie_from_http_only(cookie: &Cookie) -> Option<Retained<NSHTTPCookie>> {
     let mut header = format!("{}={}", cookie.name, cookie.value);
     if !cookie.domain.is_empty() {
@@ -152,10 +82,6 @@ fn ns_cookie_from_http_only(cookie: &Cookie) -> Option<Retained<NSHTTPCookie>> {
     }
     header.push_str("; HttpOnly");
 
-    // Build the {"Set-Cookie": "<header>"} dictionary the parser
-    // expects. The accompanying URL just needs a scheme + host
-    // matching the cookie's domain so Apple's parser accepts
-    // the cookie's domain attribute against it.
     let key = NSString::from_str("Set-Cookie");
     let value = NSString::from_str(&header);
     let header_dict = NSDictionary::from_slices(&[&*key], &[&*value]);

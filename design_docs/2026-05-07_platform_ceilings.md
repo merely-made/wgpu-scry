@@ -384,9 +384,9 @@ API decision is in
   `buffer-rendered` signal.
 - **Input**: the shipped producer builds WPEPlatform events and
   dispatches them with `wpe_view_event` for keyboard, pointer and
-  scroll. No window subclass. Headless touch dispatch blocks and is not
-  usable. **IME**: focused-editable state is observable; composition is
-  not qualified.
+  scroll. No window subclass. Touch is refused with `Unsupported`, because
+  dispatching it blocks. **IME**: focused-editable state is observable;
+  composition is not qualified.
 - **Cursor**: WPE reports cursor changes via the view backend; host
   translates to the windowing system's cursor.
 - **Navigation / lifecycle**: complete. Same WebKit GTK-family API

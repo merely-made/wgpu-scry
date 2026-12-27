@@ -1,11 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Cross-platform winit + wgpu smoke host for scrying backend selection.
-
 use std::sync::Arc;
 
 use scrying::{HostWgpuContext, WebSurfaceCapabilities};
@@ -136,7 +128,6 @@ async fn create_host_device() -> Result<
 
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
-            // This local smoke host does not expose wgpu to untrusted content.
             apply_limit_buckets: false,
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,

@@ -1,16 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Scry's WPE/DMABUF policy around Graft's Vulkan import boundary.
-//!
-//! Scry owns producer synchronization and the explicit fallback from WPE's
-//! invalid modifier sentinel to linear. Graft owns fd lifetime, DRM image
-//! creation, memory import, shared-fd multi-plane handling, and foreign-queue
-//! acquisition.
-
 #![cfg(target_os = "linux")]
 
 use std::ffi::{CStr, c_void};
@@ -48,13 +35,7 @@ pub(super) fn import(
         return Err(InteropError::InvalidFrame("DmaBufImage has no planes"));
     }
 
-    // Explicit producer completion must precede Graft's ownership-acquire
-    // submit. The helper owns the fd after this handoff and closes it on every
-    // pre-import error; Vulkan owns it after a successful semaphore import.
     if let (Some(fd), SyncMechanism::ExplicitExternalSemaphore) = (semaphore_fd, producer_sync) {
-        // SAFETY: `fd` is the frame's live semaphore descriptor. The helper's contract
-        // asks for this direct submit to be serialized against wgpu's own work on
-        // the queue; nothing here does that yet.
         unsafe { wait_on_producer_semaphore(host, fd)? };
     }
 
@@ -91,34 +72,24 @@ fn map_graft_error(error: grafting::InteropError) -> InteropError {
     }
 }
 
-/// Import and drain the producer's binary Vulkan semaphore before touching
-/// the associated image. The caller must serialize this direct submit against
-/// other work on the same wgpu queue.
 unsafe fn wait_on_producer_semaphore(
     host: &HostWgpuContext,
     semaphore_fd: i32,
 ) -> Result<(), InteropError> {
-    // SAFETY: `semaphore_fd` is a live descriptor owned by the frame for this call.
     let duplicated = unsafe { libc::dup(semaphore_fd) };
     if duplicated < 0 {
         return Err(InteropError::Vulkan(
             "dup producer semaphore fd failed".into(),
         ));
     }
-    // SAFETY: `duplicated` is the fresh descriptor dup just returned, checked
-    // non-negative.
     let duplicated = unsafe { OwnedFd::from_raw_fd(duplicated) };
     let hal_device =
-        // SAFETY: the HAL device is borrowed only to read its instance and raw device,
-        // which wgpu keeps alive for the host's lifetime.
         unsafe { host.device.as_hal::<Vulkan>() }.ok_or(InteropError::BackendMismatch {
             expected: "Vulkan",
             actual: "non-Vulkan",
         })?;
     let ash_instance = hal_device.shared_instance().raw_instance();
     let raw_device = hal_device.raw_device();
-    // SAFETY: queries a device-level entry point by a static NUL-terminated name on
-    // the live device.
     let raw_proc = unsafe {
         ash_instance.get_device_proc_addr(raw_device.handle(), c"vkImportSemaphoreFdKHR".as_ptr())
     };
@@ -130,12 +101,8 @@ unsafe fn wait_on_producer_semaphore(
         ));
     };
     type PfnImportSemaphoreFd = unsafe extern "system" fn(vk::Device, *const c_void) -> vk::Result;
-    // SAFETY: the loader returned this entry point for vkImportSemaphoreFdKHR, whose
-    // signature `PfnImportSemaphoreFd` matches.
     let import_fd: PfnImportSemaphoreFd = unsafe { mem::transmute_copy(&raw_proc) };
 
-    // SAFETY: creates a binary semaphore on the live device; every path below
-    // destroys it once.
     let vk_semaphore = unsafe {
         raw_device
             .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
@@ -145,12 +112,8 @@ unsafe fn wait_on_producer_semaphore(
         .semaphore(vk_semaphore)
         .handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD)
         .fd(duplicated.as_raw_fd());
-    // SAFETY: `import_info` is a live local naming the semaphore just created and
-    // the duplicated fd; Vulkan takes the fd only on success.
     let result = unsafe { import_fd(raw_device.handle(), &import_info as *const _ as *const _) };
     if result != vk::Result::SUCCESS {
-        // SAFETY: the semaphore was created above and is not in use after the failed
-        // import.
         unsafe { raw_device.destroy_semaphore(vk_semaphore, None) };
         return Err(InteropError::Vulkan(format!(
             "vkImportSemaphoreFdKHR failed: {result:?}"
@@ -158,7 +121,6 @@ unsafe fn wait_on_producer_semaphore(
     }
     let _ = duplicated.into_raw_fd();
 
-    // SAFETY: the HAL queue is borrowed only to read its raw handle for this submit.
     let queue = unsafe { host.queue.as_hal::<Vulkan>() }.ok_or(InteropError::BackendMismatch {
         expected: "Vulkan",
         actual: "non-Vulkan",
@@ -169,26 +131,19 @@ unsafe fn wait_on_producer_semaphore(
         .wait_semaphores(&wait_semaphores)
         .wait_dst_stage_mask(&wait_stages);
     if let Err(error) =
-        // SAFETY: the wait arrays are live locals and the semaphore holds an imported
-        // payload.
         unsafe { raw_device.queue_submit(queue.as_raw(), &[submit], vk::Fence::null()) }
     {
-        // SAFETY: the submit failed, so the semaphore is not in use.
         unsafe { raw_device.destroy_semaphore(vk_semaphore, None) };
         return Err(InteropError::Vulkan(format!(
             "vkQueueSubmit (producer semaphore): {error}"
         )));
     }
 
-    // SAFETY: `queue` is wgpu's live raw queue; waiting idle drains this submit.
     let drain = unsafe { raw_device.queue_wait_idle(queue.as_raw()) };
-    // SAFETY: the queue is idle (or the wait failed with the device lost), so the
-    // semaphore is no longer in use.
     unsafe { raw_device.destroy_semaphore(vk_semaphore, None) };
     drain.map_err(|error| InteropError::Vulkan(format!("vkQueueWaitIdle: {error}")))
 }
 
-/// Probe the Vulkan functions used by the wgpu 30 content-preserving import.
 pub(crate) fn probe_dmabuf_extensions(host: &HostWgpuContext) -> Result<(), UnsupportedReason> {
     if host.backend != InteropBackend::Vulkan {
         return Err(UnsupportedReason::HostBackendMismatch);
@@ -201,8 +156,6 @@ pub(crate) fn probe_dmabuf_extensions(host: &HostWgpuContext) -> Result<(), Unsu
 
     #[cfg(feature = "wgpu-30")]
     {
-        // SAFETY: the HAL device is borrowed only to read its enabled extensions and
-        // raw handles.
         let hal_device = unsafe { host.device.as_hal::<Vulkan>() }
             .ok_or(UnsupportedReason::HostBackendMismatch)?;
         if !hal_device
@@ -218,8 +171,6 @@ pub(crate) fn probe_dmabuf_extensions(host: &HostWgpuContext) -> Result<(), Unsu
             c"vkGetImageDrmFormatModifierPropertiesEXT",
         ] {
             let pointer =
-                // SAFETY: queries a device-level entry point by a static NUL-terminated name on
-                // the live device.
                 unsafe { ash_instance.get_device_proc_addr(raw_device.handle(), name.as_ptr()) };
             if pointer.is_none() {
                 return Err(UnsupportedReason::NativeImportNotYetImplemented);
@@ -229,7 +180,6 @@ pub(crate) fn probe_dmabuf_extensions(host: &HostWgpuContext) -> Result<(), Unsu
     }
 }
 
-/// Errors from constructing a DMABUF-capable wgpu device.
 #[derive(Debug, thiserror::Error)]
 pub enum DmaBufDeviceError {
     #[error("adapter backend is not Vulkan; DMABUF import is Linux/Vulkan-only")]
@@ -244,8 +194,6 @@ pub enum DmaBufDeviceError {
     DeviceCreation(#[from] wgpu::RequestDeviceError),
 }
 
-/// Build a wgpu device with DRM-modifier, foreign-queue, and
-/// external-semaphore support.
 pub fn build_dmabuf_capable_device(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
@@ -257,12 +205,9 @@ pub fn build_dmabuf_capable_device(
     ];
 
     let hal_adapter =
-        // SAFETY: the HAL adapter is borrowed only to read its physical device and
-        // instance; it is dropped before the device is created.
         unsafe { adapter.as_hal::<Vulkan>() }.ok_or(DmaBufDeviceError::NotVulkanBackend)?;
     let physical_device = hal_adapter.raw_physical_device();
     let ash_instance = hal_adapter.shared_instance().raw_instance();
-    // SAFETY: `physical_device` belongs to this live instance.
     let supported = unsafe { ash_instance.enumerate_device_extension_properties(physical_device) }
         .map_err(|error| DmaBufDeviceError::ExtensionEnumeration(error.to_string()))?;
     let missing: Vec<&'static str> = REQUIRED
@@ -279,8 +224,6 @@ pub fn build_dmabuf_capable_device(
     }
 
     #[cfg(any(feature = "wgpu-29", feature = "wgpu-30"))]
-    // SAFETY: opens a HAL device on this adapter with wgpu's own features and
-    // limits, plus the required extensions pushed by the callback.
     let open = unsafe {
         hal_adapter.open_with_callback(
             desc.required_features,
@@ -297,8 +240,6 @@ pub fn build_dmabuf_capable_device(
     }
     .map_err(|error| DmaBufDeviceError::HalOpen(format!("{error:?}")))?;
     #[cfg(not(any(feature = "wgpu-29", feature = "wgpu-30")))]
-    // SAFETY: opens a HAL device on this adapter with wgpu's own features and
-    // memory hints, plus the required extensions pushed by the callback.
     let open = unsafe {
         hal_adapter.open_with_callback(
             desc.required_features,
@@ -315,7 +256,6 @@ pub fn build_dmabuf_capable_device(
     .map_err(|error| DmaBufDeviceError::HalOpen(format!("{error:?}")))?;
     drop(hal_adapter);
 
-    // SAFETY: `open` was created from this adapter with `desc`'s features and limits.
     let (device, queue) = unsafe { adapter.create_device_from_hal::<Vulkan>(open, desc) }?;
     Ok((device, queue))
 }
@@ -328,20 +268,16 @@ mod ownership_tests {
 
     fn pipe_fd() -> i32 {
         let mut fds = [0i32; 2];
-        // SAFETY: `fds` is a live two-element array, as pipe expects.
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        // SAFETY: closes the write end, which this test owns and does not use again.
         unsafe { libc::close(fds[1]) };
         fds[0]
     }
 
     fn fd_open(fd: i32) -> bool {
-        // SAFETY: F_GETFD only queries the descriptor table.
         unsafe { libc::fcntl(fd, libc::F_GETFD) != -1 }
     }
 
     fn owned(fd: i32) -> OwnedFd {
-        // SAFETY: callers pass a descriptor this test owns and hands over once.
         unsafe { OwnedFd::from_raw_fd(fd) }
     }
 
@@ -370,7 +306,6 @@ mod ownership_tests {
     fn distinct_dup_fds_keep_distinct_owners() {
         let _fd_lock = crate::lock_fd_table();
         let fd = pipe_fd();
-        // SAFETY: `fd` is a live pipe descriptor owned by this test.
         let dup_fd = unsafe { libc::dup(fd) };
         assert!(dup_fd >= 0);
         let image = DmaBufImage::from_owned_buffers(
@@ -411,12 +346,11 @@ mod ownership_tests {
     }
 
     #[test]
-    #[allow(deprecated)] // covers the raw-descriptor constructor's custody
+    #[allow(deprecated)]
     fn raw_constructor_error_closes_all_valid_descriptors() {
         let _fd_lock = crate::lock_fd_table();
         let first = pipe_fd();
         let second = pipe_fd();
-        // SAFETY: both descriptors are pipe ends owned by this test and handed over once.
         let result = unsafe {
             DmaBufImage::from_owned_raw_buffers(
                 dpi::PhysicalSize::new(4, 4),

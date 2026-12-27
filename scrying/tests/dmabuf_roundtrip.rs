@@ -1,46 +1,4 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! Phase 4a.4 round-trip integration test:
-//!
-//! 1. Open `/dev/dri/renderD128`.
-//! 2. Allocate a 256×256 ARGB8888 DMABUF via libgbm with the LINEAR
-//!    modifier (so the byte layout is predictable + the stride is
-//!    just `width * 4`).
-//! 3. Write a known checkerboard pattern into the BO via `write()`.
-//! 4. Build a [`scrying::DmaBufImage`] around the DMABUF fd, stride,
-//!    modifier.
-//! 5. Stand up a wgpu Vulkan device on this host and feed the frame
-//!    through [`scrying::WgpuTextureImporter::import_frame`].
-//! 6. Copy the imported texture into a CPU-mapped readback buffer.
-//! 7. Assert the readback bytes match the original pattern.
-//!
-//! Skipped (test exits PASS without asserting) when this box can't
-//! satisfy the prerequisites:
-//! - no readable render node (CI runners without a DRM device)
-//! - wgpu can't acquire a Vulkan adapter
-//! - the chosen Vulkan device is missing the required DMABUF
-//!   extensions
-//!
-//! Phase 4a.6 sibling test (`dmabuf_import_with_signaled_semaphore`)
-//! reuses the same fixture but additionally creates an exportable
-//! binary `VkSemaphore` on the consumer's wgpu Vulkan device, signals
-//! it via a signal-only `vkQueueSubmit`, exports the `OPAQUE_FD`, and
-//! threads the fd through the [`scrying::DmaBufImage`] so
-//! `import_frame` walks the Phase 4a.2 wait path. Since the semaphore
-//! is already signaled when import sees it, the internal
-//! `vkQueueWaitIdle` returns immediately — this validates the FFI
-//! wiring (proc-addr lookup, semaphore import, wait-only submit,
-//! drain, cleanup), not actual GPU-side ordering (which would need
-//! a producer-driven render).
-//!
-//! Run with `cargo test --manifest-path scrying/Cargo.toml --test dmabuf_roundtrip -- --nocapture`
-//! to see the diagnostic print statements.
-
-#![allow(deprecated)] // drives the raw-descriptor constructor a C producer would use
+#![allow(deprecated)]
 
 #![cfg(target_os = "linux")]
 
@@ -59,18 +17,11 @@ use scrying::{
 
 const WIDTH: u32 = 256;
 const HEIGHT: u32 = 256;
-const DRM_FORMAT_ARGB8888: u32 = 0x34325241; // 'AR24'
-/// linux/drm_fourcc.h `DRM_FORMAT_MOD_INVALID` — the producer didn't
-/// negotiate an explicit modifier. Phase 4a.5 treats this as linear.
+const DRM_FORMAT_ARGB8888: u32 = 0x34325241;
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
-/// Mirror image of the import path's format choice: wgpu BGRA8 maps
-/// to DRM_FORMAT_ARGB8888 on little-endian (bytes in memory: B G R A).
 const WGPU_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
-/// Shared producer-side state: a wgpu Vulkan host + a filled DMABUF
-/// + its layout. Both round-trip tests want the same fixture before
-/// diverging on how the `DmaBufImage` is composed.
 struct ProducerFixture {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -80,11 +31,6 @@ struct ProducerFixture {
     stride: u32,
     offset: u32,
     drm_modifier: u64,
-    // Keep the gbm BufferObject alive for the duration of the test.
-    // Dropping it before the importer transfers fd ownership to the
-    // driver is technically fine (DMABUF fds hold their own ref to
-    // the underlying buffer), but holding it matches what a real
-    // producer would do.
     _bo: gbm::BufferObject<()>,
 }
 
@@ -94,31 +40,22 @@ fn checkerboard_pattern() -> Vec<u8> {
         for x in 0..WIDTH as usize {
             let idx = (y * WIDTH as usize + x) * 4;
             let on_white = ((x / 16) + (y / 16)) % 2 == 0;
-            // Two distinguishable colors: scrying-navy (#0F172A) and
-            // scrying-yellow (#FACC15), written in BGRA byte order.
             if on_white {
-                // Yellow: R=0xFA G=0xCC B=0x15 A=0xFF
-                bytes[idx + 0] = 0x15; // B
-                bytes[idx + 1] = 0xCC; // G
-                bytes[idx + 2] = 0xFA; // R
-                bytes[idx + 3] = 0xFF; // A
+                bytes[idx + 0] = 0x15;
+                bytes[idx + 1] = 0xCC;
+                bytes[idx + 2] = 0xFA;
+                bytes[idx + 3] = 0xFF;
             } else {
-                // Navy:   R=0x0F G=0x17 B=0x2A A=0xFF
-                bytes[idx + 0] = 0x2A; // B
-                bytes[idx + 1] = 0x17; // G
-                bytes[idx + 2] = 0x0F; // R
-                bytes[idx + 3] = 0xFF; // A
+                bytes[idx + 0] = 0x2A;
+                bytes[idx + 1] = 0x17;
+                bytes[idx + 2] = 0x0F;
+                bytes[idx + 3] = 0xFF;
             }
         }
     }
     bytes
 }
 
-/// Open a render node, allocate + fill a DMABUF, and stand up a
-/// wgpu Vulkan host on this box. Returns `None` (and prints a
-/// `SKIP:` line) when any prerequisite isn't met — callers should
-/// then early-return so cargo records the test as a pass without
-/// running the assertion phase.
 fn setup_producer() -> Option<ProducerFixture> {
     let render_node_path = "/dev/dri/renderD128";
     let render_node = match OpenOptions::new()
@@ -141,8 +78,6 @@ fn setup_producer() -> Option<ProducerFixture> {
         }
     };
 
-    // LINEAR modifier so the on-disk byte layout matches our writes
-    // and stride == width * 4 with high probability.
     let modifier = gbm::Modifier::Linear;
     let bo: gbm::BufferObject<()> = match gbm_device.create_buffer_object_with_modifiers::<()>(
         WIDTH,
@@ -213,8 +148,6 @@ fn dmabuf_import_round_trip() {
         return;
     };
 
-    // SAFETY: the descriptors were exported for this test, which owns them and
-    // hands them over once.
     let frame = unsafe {
         DmaBufImage::from_owned_raw_buffers(
             PhysicalSize::new(WIDTH, HEIGHT), WGPU_FORMAT, DRM_FORMAT_ARGB8888,
@@ -245,24 +178,6 @@ fn dmabuf_import_round_trip() {
     assert_pixels_match(&fixture.pattern, &readback_bytes);
 }
 
-/// Phase 4a.6: extends the round-trip with an explicit external
-/// semaphore so the importer walks `wait_on_producer_semaphore`.
-///
-/// The semaphore is created on the consumer's wgpu Vulkan device,
-/// signaled via a signal-only `vkQueueSubmit`, drained with
-/// `vkQueueWaitIdle`, then exported as `OPAQUE_FD`. The exported fd
-/// represents a payload that's already in the signaled state, so the
-/// importer's wait completes immediately — this is enough to exercise
-/// the wiring without standing up a separate producer device.
-///
-/// SKIPs cleanly when the consumer's wgpu Vulkan device doesn't
-/// expose `vkGetSemaphoreFdKHR` (i.e. `VK_KHR_external_semaphore_fd`
-/// wasn't enabled at device creation). wgpu-hal 29 doesn't enable
-/// that extension by default; some Mesa drivers return the function
-/// pointer anyway under permissive loader behaviour, but strict
-/// validation would reject. A follow-up task tracks adding device
-/// creation through a wgpu-hal escape hatch with the extension
-/// explicitly enabled.
 #[test]
 fn dmabuf_import_with_signaled_semaphore() {
     let Some(fixture) = setup_producer() else {
@@ -282,8 +197,6 @@ fn dmabuf_import_with_signaled_semaphore() {
     };
     eprintln!("exported producer semaphore fd={semaphore_fd}");
 
-    // SAFETY: the descriptors were exported for this test, which owns them and
-    // hands them over once.
     let frame = unsafe {
         DmaBufImage::from_owned_raw_buffers(
             PhysicalSize::new(WIDTH, HEIGHT), WGPU_FORMAT, DRM_FORMAT_ARGB8888,
@@ -314,20 +227,12 @@ fn dmabuf_import_with_signaled_semaphore() {
     assert_pixels_match(&fixture.pattern, &readback_bytes);
 }
 
-/// Phase 4a.5: a producer that couldn't negotiate an explicit DRM
-/// modifier hands us `DRM_FORMAT_MOD_INVALID`. The fixture's BO is
-/// genuinely linear (allocated with the LINEAR modifier), so the
-/// importer's INVALID→LINEAR substitution should round-trip
-/// bit-for-bit. This is the common WebKit fallback case when EGL/
-/// Vulkan modifier negotiation isn't available.
 #[test]
 fn dmabuf_import_implicit_modifier() {
     let Some(fixture) = setup_producer() else {
         return;
     };
 
-    // SAFETY: the descriptors were exported for this test, which owns them and
-    // hands them over once.
     let frame = unsafe {
         DmaBufImage::from_owned_raw_buffers(
             PhysicalSize::new(WIDTH, HEIGHT), WGPU_FORMAT, DRM_FORMAT_ARGB8888,
@@ -356,42 +261,25 @@ fn dmabuf_import_implicit_modifier() {
 }
 
 enum SemaphoreSetupError {
-    /// Driver / wgpu combination doesn't support the export path —
-    /// report as SKIP so cargo records the test as a pass.
     Skip(String),
-    /// Something we expected to work blew up — fail the test.
     Fail(String),
 }
 
 type PfnGetSemaphoreFd =
     unsafe extern "system" fn(vk::Device, *const c_void, *mut i32) -> vk::Result;
 
-/// Create an exportable binary semaphore on `device`'s Vulkan handle,
-/// signal it via a signal-only `vkQueueSubmit` on `queue`'s Vulkan
-/// handle, drain to ensure the signal has completed, then export the
-/// payload as `OPAQUE_FD`. Returns the fd ready to be embedded in a
-/// `DmaBufImage`.
 fn create_and_signal_exportable_semaphore(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> Result<i32, SemaphoreSetupError> {
     use wgpu::wgc::api::Vulkan;
 
-    // SAFETY: the HAL device is borrowed only to export a semaphore fd this test
-    // then owns.
     unsafe {
         let hal_device = device.as_hal::<Vulkan>().ok_or_else(|| {
             SemaphoreSetupError::Fail("device.as_hal::<Vulkan>() returned None".into())
         })?;
         let raw_device: &ash::Device = hal_device.raw_device();
 
-        // Walk wgpu-hal's InstanceShared to reach the ash::Instance
-        // wgpu created at adapter time. vkGetDeviceProcAddr is the
-        // documented bootstrap for device-level extension functions
-        // — and it requires a real vk::Instance handle per Vulkan
-        // 1.2+ (a NULL instance returns null for everything except
-        // the four global commands). Bypassing wgpu-hal's instance
-        // is what the previous ash::Entry::load() attempt got wrong.
         let ash_instance: &ash::Instance = hal_device.shared_instance().raw_instance();
 
         let raw_get_fd =
@@ -419,7 +307,6 @@ fn create_and_signal_exportable_semaphore(
                 ))
             })?;
 
-        // Signal-only submit.
         let queue_guard = queue.as_hal::<Vulkan>().ok_or_else(|| {
             raw_device.destroy_semaphore(vk_semaphore, None);
             SemaphoreSetupError::Fail("queue.as_hal::<Vulkan>() returned None".into())
@@ -435,16 +322,12 @@ fn create_and_signal_exportable_semaphore(
             )));
         }
 
-        // Drain so the signal is observable before we export.
         if let Err(e) = raw_device.queue_wait_idle(vk_queue) {
             raw_device.destroy_semaphore(vk_semaphore, None);
             return Err(SemaphoreSetupError::Fail(format!("queue_wait_idle: {e}")));
         }
         drop(queue_guard);
 
-        // Export OPAQUE_FD. The fd is a self-contained payload
-        // reference — the importer's vkImportSemaphoreFdKHR transfers
-        // ownership of the fd to the driver on success.
         let info = vk::SemaphoreGetFdInfoKHR::default()
             .semaphore(vk_semaphore)
             .handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD);
@@ -454,8 +337,6 @@ fn create_and_signal_exportable_semaphore(
             &info as *const _ as *const c_void,
             &mut fd,
         );
-        // Per the spec, the original VkSemaphore can be destroyed
-        // after a successful export — the fd outlives it.
         raw_device.destroy_semaphore(vk_semaphore, None);
         if result != vk::Result::SUCCESS {
             return Err(SemaphoreSetupError::Skip(format!(
@@ -578,14 +459,6 @@ fn assert_pixels_match(want: &[u8], got: &[u8]) {
 }
 
 fn make_vulkan_host() -> Option<(wgpu::Device, wgpu::Queue, HostWgpuContext)> {
-    // Turn on VK_LAYER_KHRONOS_validation so we catch any calls that
-    // only "work by accident" on permissive Mesa — e.g. feeding a
-    // DRM-modifier pNext chain to vkCreateImage on a device that
-    // hadn't enabled VK_EXT_image_drm_format_modifier. wgpu-hal logs
-    // a warning and proceeds without the layer if it isn't installed,
-    // so this is safe on boxes that lack `vulkan-validation-layers`.
-    // Validation messages route through `log`; run with
-    // `RUST_LOG=wgpu_hal=warn` (or `=info`) to surface them.
     let flags = wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
     eprintln!("wgpu instance flags: {flags:?} (VK_LAYER_KHRONOS_validation requested)");
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -604,11 +477,6 @@ fn make_vulkan_host() -> Option<(wgpu::Device, wgpu::Queue, HostWgpuContext)> {
     }))
     .ok()?;
 
-    // Phase 4a.7 — use the scrying helper that enables
-    // VK_EXT_image_drm_format_modifier + VK_KHR_external_semaphore_fd
-    // at device creation time. Without these, the import path only
-    // works by accident (Mesa permissiveness) and the wait path
-    // SKIPs because the function pointers can't be resolved.
     let desc = wgpu::DeviceDescriptor {
         label: Some("scrying-dmabuf-roundtrip-device"),
         ..Default::default()

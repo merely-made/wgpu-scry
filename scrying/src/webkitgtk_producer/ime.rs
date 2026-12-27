@@ -1,24 +1,3 @@
-// Copyright 2026 Mark Alan Boykin
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
-// SPDX-License-Identifier: MPL-2.0
-
-//! JS-side observability for IME state: focus / blur / selection
-//! changes on editable elements. The producer registers a dedicated
-//! `scryIme` script-message handler and injects a user script that
-//! watches `focusin` / `focusout` / `input` / `selectionchange` and
-//! posts a pipe-delimited state payload. Each payload becomes a
-//! [`crate::NavigationEvent::TextInputFocused`] /
-//! [`TextInputChanged`] / [`TextInputBlurred`] on the nav-event
-//! queue.
-//!
-//! The trust gap closed by Phase 2c's native input dispatch means
-//! programmatic focus via JS / via native click both surface the
-//! same focused-element metadata, so a host can wire its own IME UI
-//! (winit's `set_ime_cursor_area` with the caret rect, etc.) the
-//! same way it does on macOS / Windows.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -45,7 +24,7 @@ const IME_USER_SCRIPT: &str = r#"
         return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
     }
 
-    function reportFocus(el, kind /* 'focus' | 'change' */) {
+    function reportFocus(el, kind ) {
         var tag = el.tagName ? el.tagName.toLowerCase() : '';
         var inputType = (el.type || '').toLowerCase();
         var inputMode = el.getAttribute ? (el.getAttribute('inputmode') || '') : '';
@@ -55,8 +34,6 @@ const IME_USER_SCRIPT: &str = r#"
         var selStart = (typeof el.selectionStart === 'number') ? el.selectionStart : 0;
         var selEnd = (typeof el.selectionEnd === 'number') ? el.selectionEnd : 0;
         var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left:0, top:0, width:0, height:0 };
-        // Pipe-delimited payload: easier to parse host-side than
-        // JSON without pulling a JSON dep into scrying.
         var payload = [
             kind,
             tag,

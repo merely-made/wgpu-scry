@@ -81,7 +81,7 @@ until a matching runtime result arrives. The backend split lives in the
 | Capability | macOS | Windows | Linux | Notes |
 | --- | --- | --- | --- | --- |
 | Mouse + scroll wheel (with modifiers) | ✅ | ✅ | ⚠ | GTK 4.1 native mouse passed `demo-linux --input-test`; WPE mouse and wheel receipts pass; GTK 6 input is JS-synthesized (`isTrusted=false`) |
-| Pointer / touch / pen synthesis | ✅ | ✅ | ⚠ | WPE pointer and pen paths work, but headless touch dispatch blocks; GTK 4.1 exposes partial native/mouse-shaped pointer paths; GTK 6 uses untrusted JS synthesis. See [backend parity matrix](../docs/parity-matrix.md) |
+| Pointer / touch / pen synthesis | ✅ | ✅ | ⚠ | WPE pointer and pen paths work, and touch is refused; GTK 4.1 exposes partial native/mouse-shaped pointer paths; GTK 6 uses untrusted JS synthesis. See [backend parity matrix](../docs/parity-matrix.md) |
 | Keyboard + IME (composition) | ✅ | 🟡 | ⚠ | GTK 4.1 `--input-test` delivered trusted keys and `--ime-test` verified focus/caret observability. GTK 6 page autofocus was trusted, but producer keys were untrusted and no composition/input followed. WPE keys were trusted, with `key="Unidentified"`; its probe also saw no composition/input. Linux preedit remains partial |
 | Cursor-change events (host mirrors WebKit cursor) | ✅ | ✅ | ⚠ | GTK 4.1 observed Pointer; GTK 6 mousemove reached the page but `poll_cursor_shape()` stayed None; WPE native pointer movement returned Pointer |
 | Drag-and-drop *in* (file / URL → page) | ✅ | ✅ | ⚠ | macOS and Windows emit `NavigationEvent::DropDetected` via a document drop bridge; Windows also has OLE `IDataObject` helpers. GTK 6 returned Ok for synthetic drag input but emitted untrusted dragenter/drop with zero files; WPE returned typed Unsupported |
@@ -131,7 +131,7 @@ until a matching runtime result arrives. The backend split lives in the
 | Title-changed notifications | ✅ | ✅ | ⚠ | GTK 4.1/6 emitted `TitleChanged`; WPE emitted navigation events but no title event for the native fixture |
 | Downloads pipeline (id-correlated, host destination, cancel, resume) | ✅ | ✅ | ⚠ | GTK 4.1/6 `--download-test` observed start/finish and verified payloads. WPE `download_url` returned Started → Progress(28 bytes) → Finished(error=None), and the file matched the loopback payload. Linux cancel/resume-data parity was not exercised |
 | Context-menu requested event | ✅ | ✅ | 🚫 | Native right-click down/up returned Ok, but no Linux backend emitted `ContextMenuRequested` after ordinary navigation/title events were drained |
-| Content blocking (`WKContentRuleList` / AdBlock-shape) | ✅ | 🚫 | ⏳ | macOS has `compile_and_apply_content_rule_list(id, json)` / `clear_all_content_rule_lists`; WebView2 has request events and filters, but no public `WKContentRuleList`-style compiled rule-list engine. Windows currently exposes virtual-host app routing only, not a portable adblock-shape blocker |
+| Content blocking (`WKContentRuleList` / AdBlock-shape) | ✅ | 🟡 | ⏳ | macOS has `compile_and_apply_content_rule_list(id, json)` / `clear_all_content_rule_lists`. Windows has no compiled rule lists, but `set_request_filter` puts each request to the host's own matcher. Left out: web sockets, which WebView2 never asks about, and a shared worker's own requests (asking about those stopped the worker on every page after the first) |
 | Spellcheck / autocorrect controls | ✅ | 🚫 | 🚫 | No Linux producer-level spellcheck/autocorrect setting is exposed. macOS uses a best-effort `spellcheck_override`; Windows has no producer-level setting |
 | Autofill / Keychain integration | ✅ | ✅ | ⏳ | macOS is system-driven through Keychain/AppKit. Windows exposes `set_password_autosave_enabled` and `set_general_autofill_enabled` over WebView2 `ICoreWebView2Settings4`; `demo-win --browser-test` toggles both. Profile isolation follows the selected WebView2 user-data directory / InPrivate controller |
 | DevTools / Web Inspector remote attach | 📐 | ✅ | ⚠ | GTK 4.1 advertises DevTools support; GTK 6 reports Unsupported. The Linux remote-attach UI path was not opened in this run |
@@ -159,7 +159,7 @@ until a matching runtime result arrives. The backend split lives in the
 - **Linux** has implemented WPE, WebKitGTK 4.1, and WebKitGTK 6.0
   producers. WPE/Vulkan has retained pixel, pointer, script, cookie, and
   post-input-frame release receipts at its fixed headless size. Headless
-  runtime resize is unsupported, touch dispatch is blocked, and multiple
+  runtime resize is unsupported, touch is refused, and multiple
   producers/process recovery need their own hosting solution. GTK producers
   deliver CPU frames; WebKitGTK 6.0 input is JS-synthesized and untrusted.
   Remaining ⏳ rows need backend-specific acceptance, not an inferred common

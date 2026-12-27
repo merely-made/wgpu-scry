@@ -47,6 +47,7 @@ listed in their mode descriptions.
 | Drag/drop | ✔ [^win-drag] | ✘ [^mac-drag] | ✔ [^gtk-drag] | ⚠ [^wk6-drag] | ✘ [^wpe-drag] |
 | Find-in-page | ✔ | ✔ | ✘ [^gtk-find-pdf] | ✘ [^wk6-find] | ✘ |
 | PDF rendering | ✔ | ✔ | ✘ [^gtk-find-pdf] | ✘ [^wk6-pdf] | ✘ |
+| Request filter (host decides per request) | ⚠ [^win-requests] | ✘ [^mac-requests] | ✘ | ✘ | ✘ |
 | Persistent profile isolation | ✔ | ✔ | ✔ [^gtk-profile] | ✔ [^wk6-profile] | ✘ [^wpe-profile] |
 | Process-isolation/recovery | ✔ | ✔ | ✔ [^gtk-process] | ✘ [^wk6-process] | ✘ [^wpe-process] |
 
@@ -74,6 +75,20 @@ acquire and registers the established `RESOURCE` state at the wgpu HAL
 boundary. See the full command and receipt in
 [`docs/wpe-deployment.md#wgpu-vulkan-pixel-correctness-receipt`](wpe-deployment.md#wgpu-vulkan-pixel-correctness-receipt).
 
+[^win-requests]: `set_request_filter` is asked about pages, frames, scripts,
+styles, images, fetches, beacons and the fetches of dedicated and service
+workers, and again at every redirect. Two gaps: WebView2 never asks about web
+sockets, and with
+`COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_SHARED_WORKER` in the filter a
+shared worker on the second and later pages starts but its own requests never
+leave, so that source is left out. Run on O-PC on 2026-12-24 with
+`cargo test -p scrying --test webview2_request_filter -- --ignored`. Not run:
+fonts, media, and the older `AddWebResourceRequestedFilter` that a runtime
+without `ICoreWebView2_22` takes.
+
+[^mac-requests]: WKWebView takes compiled rule lists
+(`compile_and_apply_content_rule_list`) and never asks about a single request.
+
 [^gtk-resize]: On T-PC, each GTK backend accepted `resize(320×240)` with
 `Ok(())`, then returned a fresh CpuRgba frame at the original 480×320 after a
 new data-URI page had painted. The positive navigation/title controls passed.
@@ -96,11 +111,12 @@ fresh `navigate_to_string` call. Reload returned Ok but did not emit the
 expected completion event on its own. See
 `Code/testing/wgpu-scry/linux-parity/gtk41-recovery-native.log`.
 
-[^wpe-touch]: Touch dispatch through `wpe_view_event` blocks indefinitely on
-headless WPE because its gesture-controller/screen state is absent. The
-producer's tested capability response reports touch unsupported, allowing a
-host to avoid entering the blocking path. Mouse and pen are unaffected. See
-[`docs/wpe-deployment.md#touch-input-hangs`](wpe-deployment.md#touch-input-hangs).
+[^wpe-touch]: `send_pointer_input` returns `Unsupported` for touch, and the
+producer's tested capability response reports touch unsupported. Dispatching a
+touch event through `wpe_view_event` would block indefinitely on headless WPE,
+because its gesture-controller/screen state is absent. Mouse and pen are
+unaffected. See
+[`docs/wpe-deployment.md#touch-input-is-refused`](wpe-deployment.md#touch-input-is-refused).
 
 [^wpe-key-input]: The native T-PC `wpe_input` gate now observes a page-side
 `keydown` with `isTrusted=true`; the current zero-keyval mapping arrives as
