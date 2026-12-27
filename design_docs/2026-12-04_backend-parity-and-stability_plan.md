@@ -1,7 +1,8 @@
 # Backend parity and stability plan
 
-**Status (2026-12-23): in progress.** Windows callback ordering verified. D3 and
-D4 add the key codes and the scrying 0.9 release, neither started.
+**Status (2026-12-27): in progress.** Windows callback ordering verified. D4's
+release is out: scrying 0.9.0, with welding 0.16.0. D3's key codes are not
+started.
 
 ## Goal
 
@@ -173,3 +174,6 @@ that WebKitGTK 6 synthesizes in JavaScript already treat it as `keyCode`.
 - 2026-12-12: Windows callbacks now share the ordered stream with filtered
   legacy readers. Added a native ordered menu, transfer and source-page
   probe alongside the legacy probes.
+- 2026-12-27: scrying 0.9.0 and welding 0.16.0 are on crates.io (D4). Inker,
+  wgpu-cue and Turnstone build against them, and the `scry-names` branches and
+  worktrees are gone.
