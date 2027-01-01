@@ -35,7 +35,7 @@ texture types cannot silently come from a different major.
 
 ## Rust support and CI
 
-The crate's MSRV is Rust 1.97.1. The private Windows/macOS/Linux fleet runs
+The crate's MSRV is Rust 1.101. The private Windows/macOS/Linux fleet runs
 `python3 scripts/ci.py` on trusted `main`; GitHub Actions are not used for this
 repository. CI build/test results are separate from headed hardware
 qualification, including ScreenCaptureKit permission and WPE/Vulkan pixel

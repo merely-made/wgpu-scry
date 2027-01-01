@@ -3,7 +3,7 @@ name = "scrying"
 version = "0.9.0"
 edition = "2024"
 
-rust-version = "1.97.1"
+rust-version = "1.101"
 license = "MPL-2.0"
 repository = "https://github.com/merely-made/wgpu-scry"
 description = "Capability-driven system-webview frame adapter for WebView2, WKWebView, WebKitGTK, and WPE"
